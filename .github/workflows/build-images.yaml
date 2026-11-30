@@ -103,6 +103,11 @@ jobs:
   # Each job below calls the reusable build-and-push workflow once per matrix entry. It builds the
   # image natively on one runner per architecture, joins the architectures into one multi-arch
   # tag and pushes it to GHCR with the job's own token.
+  #
+  # The build cache holds every build stage (the workflow's default), so the stages that compile
+  # Slurm are reused when only a later stage changes. Each image keeps its cache in the separate
+  # `cache` package rather than next to the image: CI builds (under dev/) and release builds of
+  # the same image then share one cache, and no cache tags appear on the published images.
   build-controller-images:
     needs: parse-build-settings
     strategy:
@@ -112,9 +117,10 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
+      cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -135,9 +141,10 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
+      cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -158,9 +165,10 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
+      cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -181,9 +189,10 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
+      cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
