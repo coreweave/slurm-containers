@@ -111,9 +111,7 @@ runs:
       id: build-image
       # Builds with a docker-container builder inside the job, so it needs no remote BuildKit
       # endpoints or client certificates. Each job builds only its runner's own architecture.
-      # TODO: Pinned to the head of https://github.com/coreweave/actions-public/pull/13 while that
-      # change is being proven here. Move to the release tag once it is cut.
-      uses: coreweave/actions-public/build/buildx-build@fc089a71b37803934de7be0d9e5dc666bb3d2761 # unreleased, PR #13
+      uses: coreweave/actions-public/build/buildx-build@29659daca5e6cac4c15bfca32022e81d8ee89fc9 # v2.1.0
       with:
         context: ${{ inputs.context }}
         tags: ${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}-${{ inputs.arch }}
