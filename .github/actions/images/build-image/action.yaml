@@ -25,6 +25,10 @@ inputs:
     description: "Filepath resolving to the Dockerfile to use."
     required: true
     default: ""
+  arch:
+    description: "CPU architecture to build for (amd64 or arm64). The job must run on a runner of that architecture. The image is pushed as <tag>-<arch>; merge-manifests joins the architectures into <tag>."
+    required: true
+    default: ""
   buildx-args:
     description: "Extra arguments to pass to the `buildx build` command."
     required: false
@@ -40,7 +44,7 @@ inputs:
 
 outputs:
   image_name_with_tag:
-    description: "The full image name."
+    description: "The full image name of the multi-arch tag (exists once merge-manifests has run)."
     value: ${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}
   image_name:
     description: "The image name not including the tag."
@@ -92,6 +96,7 @@ runs:
           echo "image-name=${{ inputs.image-name }}"
           echo "image-tag-suffix=${{ inputs.image-tag-suffix }}"
           echo "version-tag=${{ inputs.version-tag }}"
+          echo "arch=${{ inputs.arch }}"
           echo "buildx-args=${{ inputs.buildx-args }}"
           echo "cache_image=${{ env.CI_CACHE_IMAGE }}"
         echo "::endgroup::"
@@ -104,22 +109,26 @@ runs:
 
     - name: Build image
       id: build-image
-      # v2 builds with a docker-container builder inside the job (QEMU for the non-native
-      # platform), so it needs no remote BuildKit endpoints or client certificates.
-      uses: coreweave/actions-public/build/buildx-build@e262a1134a3f052608e7616a4acf5d2423c0d3b9 # v2.0.0
+      # Builds with a docker-container builder inside the job, so it needs no remote BuildKit
+      # endpoints or client certificates. Each job builds only its runner's own architecture.
+      # TODO: Pinned to the head of https://github.com/coreweave/actions-public/pull/13 while that
+      # change is being proven here. Move to the release tag once it is cut.
+      uses: coreweave/actions-public/build/buildx-build@fc089a71b37803934de7be0d9e5dc666bb3d2761 # unreleased, PR #13
       with:
         context: ${{ inputs.context }}
-        tags: ${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}
+        tags: ${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}-${{ inputs.arch }}
         dockerfile: ${{ inputs.dockerfile }}
         docker-config: ${{ steps.build-registry-auth.outputs.docker_config_json_filename }}
+        # Native build only: no QEMU emulators are registered.
+        setup-qemu: "false"
         # Using suggested cache compression options from https://github.com/moby/buildkit#registry-push-image-and-cache-separately
         buildx-args: |
-          --platform=linux/amd64,linux/arm64
+          --platform=linux/${{ inputs.arch }}
           ${{ inputs.buildx-args }}
-          --cache-from=type=registry,ref=${{ env.CI_CACHE_IMAGE }}:${{ steps.compute-image-name-hash.outputs.hash }}
-          --cache-to=type=registry,image-manifest=true,mode=max,compression=zstd,compression-level=1,ignore-error=true,ref=${{ env.CI_CACHE_IMAGE }}:${{ steps.compute-image-name-hash.outputs.hash }}
+          --cache-from=type=registry,ref=${{ env.CI_CACHE_IMAGE }}:${{ steps.compute-image-name-hash.outputs.hash }}-${{ inputs.arch }}
+          --cache-to=type=registry,image-manifest=true,mode=max,compression=zstd,compression-level=1,ignore-error=true,ref=${{ env.CI_CACHE_IMAGE }}:${{ steps.compute-image-name-hash.outputs.hash }}-${{ inputs.arch }}
 
     - name: Output image name
       id: output-image-name
       shell: bash
-      run: echo "::notice::${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}"
+      run: echo "::notice::${{ steps.assemble-image-name.outputs.image_name }}:${{ steps.determine-tag.outputs.tag }}-${{ inputs.arch }}"

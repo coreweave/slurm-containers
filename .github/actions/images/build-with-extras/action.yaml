@@ -25,6 +25,10 @@ inputs:
     description: "Filepath resolving to the Dockerfile to use. Extras image will be built from <dockerfile>.extras."
     required: true
     default: ""
+  arch:
+    description: "CPU architecture to build for (amd64 or arm64). The job must run on a runner of that architecture. Both images are pushed as <tag>-<arch>; merge-manifests joins the architectures into <tag>."
+    required: true
+    default: ""
   registry-path:
     description: "Path within the registry (e.g. 'dev' for CI builds, empty for releases)."
     required: false
@@ -78,6 +82,7 @@ runs:
         image-tag-suffix: ${{ inputs.image-tag-suffix }}
         version-tag: ${{ inputs.version-tag }}
         dockerfile: ${{ inputs.dockerfile }}
+        arch: ${{ inputs.arch }}
         registry-path: ${{ inputs.registry-path }}
         github-token: ${{ inputs.github-token }}
         buildx-args: |
@@ -94,6 +99,7 @@ runs:
         image-tag-suffix: ${{ inputs.image-tag-suffix }}
         version-tag: ${{ inputs.version-tag }}
         dockerfile: ${{ inputs.dockerfile }}
+        arch: ${{ inputs.arch }}
         registry-path: ${{ inputs.registry-path }}
         github-token: ${{ inputs.github-token }}
         buildx-args: |
