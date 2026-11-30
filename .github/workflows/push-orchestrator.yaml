@@ -24,8 +24,6 @@ jobs:
 
   build-images:
     uses: ./.github/workflows/build-images.yaml
-    secrets:
-      ORG_BUILDKIT_CLIENT_TOKEN: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
     permissions:
       contents: read
       packages: write # Required for pulling the cw actions images

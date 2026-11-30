@@ -25,10 +25,6 @@ inputs:
     description: "Filepath resolving to the Dockerfile to use. Extras image will be built from <dockerfile>.extras."
     required: true
     default: ""
-  doppler-token:
-    description: "The Doppler token to fetch the BuildKit client certs (e.g. secrets.ORG_BUILDKIT_CLIENT_TOKEN)."
-    required: true
-    default: ""
   registry-path:
     description: "Path within the registry (e.g. 'dev' for CI builds, empty for releases)."
     required: false
@@ -82,7 +78,6 @@ runs:
         image-tag-suffix: ${{ inputs.image-tag-suffix }}
         version-tag: ${{ inputs.version-tag }}
         dockerfile: ${{ inputs.dockerfile }}
-        doppler-token: ${{ inputs.doppler-token }}
         registry-path: ${{ inputs.registry-path }}
         github-token: ${{ inputs.github-token }}
         buildx-args: |
@@ -99,7 +94,6 @@ runs:
         image-tag-suffix: ${{ inputs.image-tag-suffix }}
         version-tag: ${{ inputs.version-tag }}
         dockerfile: ${{ inputs.dockerfile }}
-        doppler-token: ${{ inputs.doppler-token }}
         registry-path: ${{ inputs.registry-path }}
         github-token: ${{ inputs.github-token }}
         buildx-args: |

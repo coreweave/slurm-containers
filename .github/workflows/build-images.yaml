@@ -20,9 +20,6 @@ on:
       built_images_json:
         description: "JSON object containing all built images with their names and tags."
         value: ${{ jobs.compile-image-names.outputs.built_images_json }}
-    secrets:
-      ORG_BUILDKIT_CLIENT_TOKEN:
-        required: true
 
 permissions:
   contents: read
@@ -117,7 +114,6 @@ jobs:
           image-name: controller
           image-tag-suffix: ${{ matrix.build-settings.os }}
           version-tag: ${{ inputs.version-tag }}
-          doppler-token: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
           registry-path: ${{ inputs.registry-path }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           buildx-args-common: |
@@ -183,7 +179,6 @@ jobs:
           image-name: slurmd-cw-${{ matrix.build-settings.cuda_name }}
           image-tag-suffix: ${{ matrix.build-settings.os }}
           version-tag: ${{ inputs.version-tag }}
-          doppler-token: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
           registry-path: ${{ inputs.registry-path }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           buildx-args-common: |

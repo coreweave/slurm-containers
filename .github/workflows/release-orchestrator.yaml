@@ -18,8 +18,6 @@ jobs:
     with:
       registry-path: ""
       version-tag: ${{ github.ref_name }}
-    secrets:
-      ORG_BUILDKIT_CLIENT_TOKEN: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
     permissions:
       contents: read # required for accessing the repo contents
       id-token: write # required for requesting JWT and OIDC tokens
