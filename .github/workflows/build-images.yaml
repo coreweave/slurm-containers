@@ -103,8 +103,6 @@ jobs:
   # Each job below calls the reusable build-and-push workflow once per matrix entry. It builds the
   # image natively on one runner per architecture, joins the architectures into one multi-arch
   # tag and pushes it to GHCR with the job's own token.
-  # TODO: Pinned to the head of https://github.com/coreweave/actions-public/pull/14 while that
-  # workflow is being proven here. Move to the release tag once it is cut.
   build-controller-images:
     needs: parse-build-settings
     strategy:
@@ -114,7 +112,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@139c2513dbc6ed4923860cdcde0a8adb39cc5993 # unreleased, PR #14
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       context: ./images
@@ -137,7 +135,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@139c2513dbc6ed4923860cdcde0a8adb39cc5993 # unreleased, PR #14
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       context: ./images
@@ -160,7 +158,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@139c2513dbc6ed4923860cdcde0a8adb39cc5993 # unreleased, PR #14
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       context: ./images
@@ -183,7 +181,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@139c2513dbc6ed4923860cdcde0a8adb39cc5993 # unreleased, PR #14
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@02eccc725cbf666067d5358a59ba3cfc7ae98e9c # v2.2.0
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       context: ./images
