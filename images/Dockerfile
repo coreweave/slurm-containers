@@ -16,7 +16,13 @@ ARG LIBJSON_VERSION=5
 # pmix2 for Ubuntu 22.04
 ARG SLURM_PMIX_VERSION=pmix2
 ARG LIBNSSCACHE_VERSION=0.21
-ARG NSSCACHE_VERSION=v0.11.0
+# NSSCACHE_VERSION is the release of the CoreWeave nsscache fork, published as a Python package
+# to Artifactory by https://github.com/coreweave/nsscache on each vX.Y.Z tag.
+ARG NSSCACHE_VERSION=0.12.0
+# Anonymous PyPI index that serves the nsscache package (and nothing else), and the matching
+# file listing that the source distribution is downloaded from.
+ARG NSSCACHE_INDEX_URL=https://artifacts.coreweave.com/artifactory/api/pypi/cw-nsscache-pypi/simple/
+ARG NSSCACHE_SOURCE_URL=https://artifacts.coreweave.com/cw-nsscache-pypi/nsscache
 # This is currently only used to find the `dist-packages` location for the `nsscache` installation
 # TODO (SUNK-948): Do this dynamically
 ARG PYTHON_VERSION=3.10
@@ -257,21 +263,31 @@ RUN cd /build && \
 
 FROM builder AS nsscache
 ARG NSSCACHE_VERSION
+ARG NSSCACHE_INDEX_URL
+ARG NSSCACHE_SOURCE_URL
 WORKDIR /build
-# Patch default shell from empty string to configurable value in `ldap_default_shell` in nsscahe.conf
-# coreweave/nsscache is a private repo. The build mounts a netrc secret to authenticate the clone;
-# the credentials never land in an image layer or the build cache.
-RUN --mount=type=secret,id=netrc,target=/root/.netrc \
-  export HOME=/root && \
-  cd /build && \
-  git clone https://github.com/coreweave/nsscache.git && \
-  cd nsscache/ && \
-  git checkout ${NSSCACHE_VERSION} && \
+# nsscache is installed from the public Artifactory PyPI repository, so the build needs no
+# credentials. The package declares no dependencies of its own, so its runtime dependencies are
+# installed from PyPI first, mirroring requirements.txt in coreweave/nsscache (minus pytest).
+# certifi and botocore ship their own CA bundles: the floors pull in the releases that drop the
+# roots revoked after the eMudhra CA compromise.
+# nsscache itself is installed with --no-deps from its own index, so nothing else is ever
+# resolved from that index.
+RUN find /usr/lib/python3* -name EXTERNALLY-MANAGED -delete && \
+  pip install \
+    boto3 \
+    "botocore>=1.43.117" \
+    "certifi>=2026.10.23" \
+    google-cloud-storage \
+    pycurl==7.47.0 \
+    python3-ldap \
+    python-ldap \
+    packaging && \
+  pip install --no-deps --index-url "${NSSCACHE_INDEX_URL}" "nsscache==${NSSCACHE_VERSION}" && \
   mkdir -p /bundle && \
-  git bundle create /bundle/coreweave-nsscache-${NSSCACHE_VERSION}.gitbundle coreweave --tags && \
-  find /usr/lib/python3* -name EXTERNALLY-MANAGED -delete && \
-  pip install -r requirements.txt && \
-  pip install .
+  curl --fail --show-error --silent --location \
+    --output "/bundle/nsscache-${NSSCACHE_VERSION}.tar.gz" \
+    "${NSSCACHE_SOURCE_URL}/${NSSCACHE_VERSION}/nsscache-${NSSCACHE_VERSION}.tar.gz"
 
 # Stage s5cmd
 FROM builder AS s5cmd
@@ -479,8 +495,8 @@ ARG PYTHON_VERSION
 COPY --from=nsscache /usr/local/bin/nsscache /usr/local/bin/nsscache
 COPY --from=nsscache /usr/local/lib/python${PYTHON_VERSION}/dist-packages /usr/local/lib/python${PYTHON_VERSION}/dist-packages
 
-# Ship the nsscache source as a git bundle so the private fork's source is
-# redistributable alongside the installed package.
+# Ship the nsscache source distribution so the fork's source is redistributable alongside the
+# installed package.
 COPY --from=nsscache /bundle/ /usr/local/src/nsscache/
 
 # Add symlinks for /etc/*.cache -> ${NSSCACHE_FILES_DIR}/*.cache
