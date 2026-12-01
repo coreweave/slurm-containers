@@ -217,7 +217,7 @@ FROM builder AS enroot
 ARG ENROOT_VERSION
 WORKDIR /build
 RUN arch=$(dpkg --print-architecture) && \
-  curl --fail --show-error --silent --location \
+  curl --fail --fail-early --retry 5 --retry-all-errors --show-error --silent --location \
   --remote-name https://github.com/NVIDIA/enroot/releases/download/v${ENROOT_VERSION}/enroot-hardened_${ENROOT_VERSION}-1_${arch}.deb \
   --remote-name https://github.com/NVIDIA/enroot/releases/download/v${ENROOT_VERSION}/enroot-hardened+caps_${ENROOT_VERSION}-1_${arch}.deb
 
@@ -227,7 +227,7 @@ ARG S6_OVERLAY_VERSION
 WORKDIR /build
 RUN arch=$(uname -m) && \
   cd /tmp && \
-  curl --fail --show-error --silent --location \
+  curl --fail --fail-early --retry 5 --retry-all-errors --show-error --silent --location \
   --remote-name https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz  \
   --remote-name https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${arch}.tar.xz && \
   tar -C /build -xpf /tmp/s6-overlay-noarch.tar.xz && \
