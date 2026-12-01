@@ -144,8 +144,8 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
-      # 16-core runners: the builds compile Slurm with make -j$(nproc).
-      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      # One runner per architecture, so each build is native.
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-4c"},{"arch":"arm64","runner":"cw-static-pub-arm-4c"}]'
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -170,8 +170,8 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
-      # 16-core runners: the builds compile Slurm with make -j$(nproc).
-      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      # One runner per architecture, so each build is native.
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-4c"},{"arch":"arm64","runner":"cw-static-pub-arm-4c"}]'
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -196,8 +196,8 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
-      # 16-core runners: the builds compile Slurm with make -j$(nproc).
-      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      # One runner per architecture, so each build is native.
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-4c"},{"arch":"arm64","runner":"cw-static-pub-arm-4c"}]'
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
@@ -222,8 +222,8 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
-      # 16-core runners: the builds compile Slurm with make -j$(nproc).
-      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      # One runner per architecture, so each build is native.
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-4c"},{"arch":"arm64","runner":"cw-static-pub-arm-4c"}]'
       context: ./images
       dockerfile: ./images/Dockerfile
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
