@@ -15,7 +15,10 @@ ARG LIBJSON_VERSION=5
 # pmix2 for Ubuntu 22.04
 ARG SLURM_PMIX_VERSION=pmix2
 ARG LIBNSSCACHE_VERSION=0.21
-ARG NSSCACHE_VERSION=v0.11.0
+ARG NSSCACHE_VERSION=0.12.1
+# Package index and source location for nsscache
+ARG NSSCACHE_INDEX_URL=https://artifacts.coreweave.com/artifactory/api/pypi/cw-nsscache-pypi/simple/
+ARG NSSCACHE_SOURCE_URL=https://artifacts.coreweave.com/cw-nsscache-pypi/nsscache
 # This is currently only used to find the `dist-packages` location for the `nsscache` installation
 # TODO (SUNK-948): Do this dynamically
 ARG PYTHON_VERSION=3.10
@@ -214,7 +217,7 @@ FROM builder AS enroot
 ARG ENROOT_VERSION
 WORKDIR /build
 RUN arch=$(dpkg --print-architecture) && \
-  curl --fail --show-error --silent --location \
+  curl --fail --fail-early --retry 5 --retry-all-errors --show-error --silent --location \
   --remote-name https://github.com/NVIDIA/enroot/releases/download/v${ENROOT_VERSION}/enroot-hardened_${ENROOT_VERSION}-1_${arch}.deb \
   --remote-name https://github.com/NVIDIA/enroot/releases/download/v${ENROOT_VERSION}/enroot-hardened+caps_${ENROOT_VERSION}-1_${arch}.deb
 
@@ -224,7 +227,7 @@ ARG S6_OVERLAY_VERSION
 WORKDIR /build
 RUN arch=$(uname -m) && \
   cd /tmp && \
-  curl --fail --show-error --silent --location \
+  curl --fail --fail-early --retry 5 --retry-all-errors --show-error --silent --location \
   --remote-name https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz  \
   --remote-name https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${arch}.tar.xz && \
   tar -C /build -xpf /tmp/s6-overlay-noarch.tar.xz && \
@@ -241,21 +244,17 @@ RUN cd /build && \
 
 FROM builder AS nsscache
 ARG NSSCACHE_VERSION
+ARG NSSCACHE_INDEX_URL
+ARG NSSCACHE_SOURCE_URL
 WORKDIR /build
-# Patch default shell from empty string to configurable value in `ldap_default_shell` in nsscahe.conf
-# coreweave/nsscache is a private repo. The build mounts a netrc secret to authenticate the clone;
-# the credentials never land in an image layer or the build cache.
-RUN --mount=type=secret,id=netrc,target=/root/.netrc \
-  export HOME=/root && \
-  cd /build && \
-  git clone https://github.com/coreweave/nsscache.git && \
-  cd nsscache/ && \
-  git checkout ${NSSCACHE_VERSION} && \
+# nsscache comes from its own index, the dependencies of its ldap and scim sources from PyPI
+RUN find /usr/lib/python3* -name EXTERNALLY-MANAGED -delete && \
+  pip install --index-url "${NSSCACHE_INDEX_URL}" --extra-index-url https://pypi.org/simple \
+    "nsscache[ldap,scim]==${NSSCACHE_VERSION}" && \
   mkdir -p /bundle && \
-  git bundle create /bundle/coreweave-nsscache-${NSSCACHE_VERSION}.gitbundle coreweave --tags && \
-  find /usr/lib/python3* -name EXTERNALLY-MANAGED -delete && \
-  pip install -r requirements.txt && \
-  pip install .
+  curl --fail --show-error --silent --location \
+    --output "/bundle/nsscache-${NSSCACHE_VERSION}.tar.gz" \
+    "${NSSCACHE_SOURCE_URL}/${NSSCACHE_VERSION}/nsscache-${NSSCACHE_VERSION}.tar.gz"
 
 # Stage s5cmd
 FROM builder AS s5cmd
@@ -455,8 +454,7 @@ ARG PYTHON_VERSION
 COPY --from=nsscache /usr/local/bin/nsscache /usr/local/bin/nsscache
 COPY --from=nsscache /usr/local/lib/python${PYTHON_VERSION}/dist-packages /usr/local/lib/python${PYTHON_VERSION}/dist-packages
 
-# Ship the nsscache source as a git bundle so the private fork's source is
-# redistributable alongside the installed package.
+# Ship the nsscache source alongside the installed package
 COPY --from=nsscache /bundle/ /usr/local/src/nsscache/
 
 # Add symlinks for /etc/*.cache -> ${NSSCACHE_FILES_DIR}/*.cache
