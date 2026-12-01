@@ -79,11 +79,14 @@ runs:
           echo "image_name=${{ env.CI_REGISTRY }}/${{ inputs.image-name }}" >> $GITHUB_OUTPUT
         fi
 
-    - name: Compute hash of image name
+    # The cache key covers the image name and the tag suffix (the OS), so builds that share an
+    # image name but differ by OS keep separate caches instead of overwriting each other. The
+    # commit-specific part of the tag is left out so the cache carries over between commits.
+    - name: Compute cache key
       id: compute-image-name-hash
       shell: bash
       run: |
-        echo "hash=$(echo -n ${{ steps.assemble-image-name.outputs.image_name }} | sha256sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+        echo "hash=$(echo -n "${{ steps.assemble-image-name.outputs.image_name }}:${{ inputs.image-tag-suffix }}" | sha256sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
     - name: Debug
       if: runner.debug == '1'
