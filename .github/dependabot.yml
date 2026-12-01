@@ -11,6 +11,9 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "ci"
+    ignore:
+      # re-actors/alls-green is intentionally pinned to v1.2.2 and is updated by hand.
+      - dependency-name: "re-actors/alls-green"
     groups:
       # group all minor/patch updates in one PR
       version-updates:
