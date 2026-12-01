@@ -30,6 +30,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
+  - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
 
 ### 0001-max-server-threads
 
@@ -244,3 +245,24 @@ This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this
 upgrading to Slurm 26.05.
 
 [49749a8b1b]: https://github.com/SchedMD/slurm/commit/49749a8b1b93bc85bdab28d3a4c7f1ecacb826eb
+
+### 0028-refresh-batch-job-from-batch-host.patch
+
+When a node registers, `slurmctld` ends a batch job as `NODE_FAIL` with
+`not found BatchStartTime after startup` if the node is the job's batch host and the job has not
+been seen for longer than `BatchStartTimeout`. The time the job was last seen is refreshed only when
+the registering node is the lowest-index node of the job in the node table. Upstream 25.11 picks the
+batch host as the lowest-index node and never moves nodes in the table, so the two are the same
+node.
+
+`0003-revert-no-dynamic-sort` re-sorts the node table on every restart and reconfigure, which can
+place another node of a running job below its batch host. The batch host then no longer refreshes
+its own job and a healthy job is ended on a later registration of the batch host (supp-28666).
+
+This patch refreshes the job when the registering node is the job's batch host, which is the node
+the purge check already tests. A batch host that registers without the job still does not refresh
+it, so a batch job that is really missing is still purged.
+
+This patch is required for as long as `0003-revert-no-dynamic-sort` is carried. Slurm 26.11 chooses
+the batch host by topology rank while still refreshing from the lowest-index node, so check whether
+upstream needs the same change before removing it.
