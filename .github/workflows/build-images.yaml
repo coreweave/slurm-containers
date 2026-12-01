@@ -20,11 +20,6 @@ on:
       built_images_json:
         description: "JSON object containing all built images with their names and tags."
         value: ${{ jobs.compile-image-names.outputs.built_images_json }}
-    secrets:
-      ORG_BUILDKIT_CLIENT_TOKEN:
-        required: true
-      ORG_REPO_READ_ONLY:
-        required: true
 
 permissions:
   contents: read
@@ -33,10 +28,7 @@ permissions:
 env:
   ## Registry vars
   CI_REGISTRY: ghcr.io/coreweave/slurm-containers
-  CI_CACHE_IMAGE: ghcr.io/coreweave/slurm-containers/cache
-  ## Image name artifact filenames
-  controller_image_names_artifact_file: controller_based_image_names
-  slurmd_image_names_artifact_file: slurmd_cw_image_names
+  ## Image name artifact filename
   combined_image_names_artifact_file: built_image_names.json
 
   build-settings: |
@@ -81,157 +73,175 @@ jobs:
     outputs:
       controller_matrix: ${{ steps.parse-build-settings.outputs.controller_matrix }}
       slurmd_cw_matrix: ${{ steps.parse-build-settings.outputs.slurmd_cw_matrix }}
+      image_prefix: ${{ steps.parse-build-settings.outputs.image_prefix }}
+      tag_prefix: ${{ steps.parse-build-settings.outputs.tag_prefix }}
+      cache_line: ${{ steps.parse-build-settings.outputs.cache_line }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Parse build settings
         id: parse-build-settings
         shell: bash
+        env:
+          REGISTRY_PATH: ${{ inputs.registry-path }}
+          VERSION_TAG: ${{ inputs.version-tag }}
         run: |
           _build_settings_json=$(echo "${{ env.build-settings }}" | yq -o=json eval . -)
           _controller_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] | {os, parent_image: .controller_parent_image, python_version: (.python_version | tostring), slurm_pmix_version, libjson_version}]')
           _slurmd_cw_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] as $r | $r.cuda[] | {os: $r.os, cuda_name: .name, parent_image: .image, python_version: ($r.python_version | tostring), slurm_pmix_version: $r.slurm_pmix_version, libjson_version: $r.libjson_version}]')
 
-          echo "controller_matrix=${_controller_matrix}" >> "$GITHUB_OUTPUT"
-          echo "slurmd_cw_matrix=${_slurmd_cw_matrix}" >> "$GITHUB_OUTPUT"
+          # Images are pushed as <CI_REGISTRY>/<image_prefix><name>:<tag_prefix>-<os>.
+          # CI builds go under a registry path (e.g. dev/), releases to the registry root.
+          _image_prefix=""
+          if [ -n "${REGISTRY_PATH}" ]; then
+            _image_prefix="${REGISTRY_PATH}/"
+          fi
 
+          # The build cache is kept per Slurm release line, so branches that build different
+          # Slurm versions do not overwrite each other's cache. The line is read from the
+          # Dockerfile, so feature branches and release tags share the cache of the branch they
+          # come from and a new maintenance branch gets its own cache without any change here.
+          _slurm_version=$(sed -nE 's/^ARG SLURM_VERSION=([^ #]+).*/\1/p' images/Dockerfile | head -n 1)
+          if [[ "${_slurm_version}" =~ ^([0-9]+\.[0-9]+)\. ]]; then
+            _cache_line="slurm${BASH_REMATCH[1]}"
+          else
+            # SLURM_VERSION can also be a commit SHA. Keep it usable as part of an image tag.
+            _cache_line="slurm-$(echo -n "${_slurm_version}" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-40)"
+          fi
+          if [ "${_cache_line}" = "slurm-" ]; then
+            echo "::error::Could not read SLURM_VERSION from images/Dockerfile."
+            exit 1
+          fi
+
+          {
+            echo "controller_matrix=${_controller_matrix}"
+            echo "slurmd_cw_matrix=${_slurmd_cw_matrix}"
+            echo "image_prefix=${_image_prefix}"
+            # Use the version tag if provided, otherwise the short commit SHA.
+            echo "tag_prefix=${VERSION_TAG:-${GITHUB_SHA:0:8}}"
+            echo "cache_line=${_cache_line}"
+          } >> "$GITHUB_OUTPUT"
+
+  # Each job below calls the reusable build-and-push workflow once per matrix entry. It builds the
+  # image natively on one runner per architecture, joins the architectures into one multi-arch
+  # tag and pushes it to GHCR with the job's own token.
+  #
+  # The build cache holds every build stage (the workflow's default), so the stages that compile
+  # Slurm are reused when only a later stage changes. Each image keeps its cache in the separate
+  # `cache` package rather than next to the image: CI builds (under dev/) and release builds of
+  # the same image then share one cache, and no cache tags appear on the published images. The
+  # cache is also kept per Slurm release line (see cache_line in parse-build-settings).
   build-controller-images:
     needs: parse-build-settings
-    runs-on: cw-static-pub-x64-4c
-
     strategy:
       fail-fast: false
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
-
     permissions:
       contents: read # required for accessing the repo contents
-      id-token: write # required for buildkit OIDC tokens
       packages: write # required for pushing images to GHCR
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@ce8c0526bed922a3bb4f608043103ee9b52d308e # v2.6.3
+    with:
+      name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
+      cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      # 16-core runners: the builds compile Slurm with make -j$(nproc).
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      context: ./images
+      dockerfile: ./images/Dockerfile
+      tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
+      buildx-args: |
+        --target controller
+        --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
+        --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
+        --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
+        --sbom=true
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build controller base and extras images
-        id: build-controller
-        uses: ./.github/actions/images/build-with-extras
-        with:
-          context: ./images
-          dockerfile: ./images/Dockerfile
-          image-name: controller
-          image-tag-suffix: ${{ matrix.build-settings.os }}
-          version-tag: ${{ inputs.version-tag }}
-          doppler-token: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
-          registry-path: ${{ inputs.registry-path }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          git-clone-token: ${{ secrets.ORG_REPO_READ_ONLY }}
-          buildx-args-common: |
-            --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
-            --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
-            --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
-            --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
-            --sbom=true
-      - name: Build image names artifact
-        id: build-image-names-artifact
-        shell: bash
-        run: |
-          # Build yaml for output artifact
-          # Structuring as yaml array makes it easier to merge all outputs in later step
-          yq -n '
-          [
-            {
-              "os":"${{ matrix.build-settings.os }}",
-              "images": {
-                "controller": {
-                  "image_name_with_tag": "${{ steps.build-controller.outputs.base_image_name_with_tag }}",
-                  "image_name": "${{ steps.build-controller.outputs.base_image_name }}",
-                  "image_tag": "${{ steps.build-controller.outputs.base_image_tag }}"
-                },
-                "controller-extras": {
-                  "image_name_with_tag": "${{ steps.build-controller.outputs.extras_image_name_with_tag }}",
-                  "image_name": "${{ steps.build-controller.outputs.extras_image_name }}",
-                  "image_tag": "${{ steps.build-controller.outputs.extras_image_tag }}"
-                }
-              }
-            }
-          ]' >> ${{ env.controller_image_names_artifact_file }}
-      - name: Upload image name artifact
-        id: upload-image-name-artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ${{ env.controller_image_names_artifact_file }}_${{ matrix.build-settings.os }}
-          path: "${{ env.controller_image_names_artifact_file }}"
+  build-controller-extras-images:
+    needs: parse-build-settings
+    strategy:
+      fail-fast: false
+      matrix:
+        build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
+    permissions:
+      contents: read # required for accessing the repo contents
+      packages: write # required for pushing images to GHCR
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@ce8c0526bed922a3bb4f608043103ee9b52d308e # v2.6.3
+    with:
+      name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
+      cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      # 16-core runners: the builds compile Slurm with make -j$(nproc).
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      context: ./images
+      dockerfile: ./images/Dockerfile
+      tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
+      buildx-args: |
+        --target controller-extras
+        --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
+        --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
+        --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
+        --sbom=true
 
   build-slurmd-cw-images:
     needs: parse-build-settings
-    runs-on: cw-static-pub-x64-4c
-
     strategy:
       fail-fast: false
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
-
     permissions:
       contents: read # required for accessing the repo contents
-      id-token: write # required for buildkit OIDC tokens
       packages: write # required for pushing images to GHCR
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@ce8c0526bed922a3bb4f608043103ee9b52d308e # v2.6.3
+    with:
+      name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
+      cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      # 16-core runners: the builds compile Slurm with make -j$(nproc).
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      context: ./images
+      dockerfile: ./images/Dockerfile
+      tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
+      buildx-args: |
+        --target controller
+        --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
+        --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
+        --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
+        --sbom=true
 
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build slurmd-cw-${{ matrix.build-settings.cuda_name }} base and extras image
-        id: build-slurmd-cw
-        uses: ./.github/actions/images/build-with-extras
-        with:
-          context: ./images
-          dockerfile: ./images/Dockerfile
-          image-name: slurmd-cw-${{ matrix.build-settings.cuda_name }}
-          image-tag-suffix: ${{ matrix.build-settings.os }}
-          version-tag: ${{ inputs.version-tag }}
-          doppler-token: ${{ secrets.ORG_BUILDKIT_CLIENT_TOKEN }}
-          registry-path: ${{ inputs.registry-path }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          git-clone-token: ${{ secrets.ORG_REPO_READ_ONLY }}
-          buildx-args-common: |
-            --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
-            --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
-            --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
-            --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
-            --sbom=true
-      - name: Build image names artifact
-        id: build-image-names-artifact
-        shell: bash
-        run: |
-          # Build yaml for output artifact
-          # Structuring as yaml array makes it easier to merge all outputs in later step
-          yq -n '
-          [
-            {
-              "os":"${{ matrix.build-settings.os }}",
-              "cuda":"${{ matrix.build-settings.cuda_name }}",
-              "images": {
-                "slurmd-cw": {
-                  "image_name_with_tag": "${{ steps.build-slurmd-cw.outputs.base_image_name_with_tag }}",
-                  "image_name": "${{ steps.build-slurmd-cw.outputs.base_image_name }}",
-                  "image_tag": "${{ steps.build-slurmd-cw.outputs.base_image_tag }}"
-                },
-                "slurmd-cw-extras": {
-                  "image_name_with_tag": "${{ steps.build-slurmd-cw.outputs.extras_image_name_with_tag }}",
-                  "image_name": "${{ steps.build-slurmd-cw.outputs.extras_image_name }}",
-                  "image_tag": "${{ steps.build-slurmd-cw.outputs.extras_image_tag }}"
-                }
-              }
-            }
-          ]' >> ${{ env.slurmd_image_names_artifact_file }}
-      - name: Upload image name artifact
-        id: upload-image-name-artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ${{ env.slurmd_image_names_artifact_file }}_${{ matrix.build-settings.os }}_${{ matrix.build-settings.cuda_name }}
-          path: "${{ env.slurmd_image_names_artifact_file }}"
+  build-slurmd-cw-extras-images:
+    needs: parse-build-settings
+    strategy:
+      fail-fast: false
+      matrix:
+        build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
+    permissions:
+      contents: read # required for accessing the repo contents
+      packages: write # required for pushing images to GHCR
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@ce8c0526bed922a3bb4f608043103ee9b52d308e # v2.6.3
+    with:
+      name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
+      cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      # 16-core runners: the builds compile Slurm with make -j$(nproc).
+      runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
+      context: ./images
+      dockerfile: ./images/Dockerfile
+      tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
+      buildx-args: |
+        --target controller-extras
+        --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
+        --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
+        --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
+        --sbom=true
 
   compile-image-names:
     needs:
+      - parse-build-settings
       - build-controller-images
+      - build-controller-extras-images
       - build-slurmd-cw-images
+      - build-slurmd-cw-extras-images
     runs-on: cw-static-pub-x64-4c
 
     outputs:
@@ -242,23 +252,36 @@ jobs:
       contents: read # required for accessing the repo contents
 
     steps:
-      - name: Download controller based image names
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: image_name_artifacts
-          pattern: "${{ env.controller_image_names_artifact_file }}_*"
-      - name: Download slurmd-cw image names
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: image_name_artifacts
-          pattern: "${{ env.slurmd_image_names_artifact_file }}_*"
       - name: Output image names
         id: output-image-names
         shell: bash
+        env:
+          CONTROLLER_MATRIX: ${{ needs.parse-build-settings.outputs.controller_matrix }}
+          SLURMD_CW_MATRIX: ${{ needs.parse-build-settings.outputs.slurmd_cw_matrix }}
+          IMAGE_PREFIX: ${{ needs.parse-build-settings.outputs.image_prefix }}
+          TAG_PREFIX: ${{ needs.parse-build-settings.outputs.tag_prefix }}
         run: |
-          # Combine all image names artifacts and convert to json
+          # The image names and tags are fully determined by the build settings, so derive the
+          # list from them. This job only runs once every build above has succeeded.
           # shellcheck disable=SC2016
-          _built_images_json=$(yq eval-all -o=json '. as $item ireduce ([]; . + $item )' image_name_artifacts/**/* | jq -c)
+          _built_images_json=$(jq -nc \
+            --argjson controller "${CONTROLLER_MATRIX}" \
+            --argjson slurmd "${SLURMD_CW_MATRIX}" \
+            --arg registry "${CI_REGISTRY}/${IMAGE_PREFIX}" \
+            --arg tag_prefix "${TAG_PREFIX}" '
+            def image($name; $os): {
+              "image_name_with_tag": "\($registry)\($name):\($tag_prefix)-\($os)",
+              "image_name": "\($registry)\($name)",
+              "image_tag": "\($tag_prefix)-\($os)"
+            };
+            [ $controller[] | {os, images: {
+                "controller": image("controller"; .os),
+                "controller-extras": image("controller-extras"; .os)
+            }} ]
+            + [ $slurmd[] | {os, cuda: .cuda_name, images: {
+                "slurmd-cw": image("slurmd-cw-\(.cuda_name)"; .os),
+                "slurmd-cw-extras": image("slurmd-cw-\(.cuda_name)-extras"; .os)
+            }} ]')
           echo "$_built_images_json" > ${{ env.combined_image_names_artifact_file }}
           _images_to_copy=$(jq -c '[.. | objects | {"src": (.image_name_with_tag // empty), "image_name": (.image_name | split("/")[-1]), "tag": .image_tag}]' ${{ env.combined_image_names_artifact_file }})
 
