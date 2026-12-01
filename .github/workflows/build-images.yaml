@@ -31,6 +31,13 @@ env:
   ## Image name artifact filename
   combined_image_names_artifact_file: built_image_names.json
 
+  # The architectures to build and the runner each is built on natively.
+  build-platforms: |
+    - arch: amd64
+      runner: cw-static-pub-x64-16c
+    - arch: arm64
+      runner: cw-static-pub-arm-16c
+
   build-settings: |
     - os: ubuntu24.04
       controller_parent_image: ubuntu:noble-20260210.1
@@ -73,6 +80,7 @@ jobs:
     outputs:
       controller_matrix: ${{ steps.parse-build-settings.outputs.controller_matrix }}
       slurmd_cw_matrix: ${{ steps.parse-build-settings.outputs.slurmd_cw_matrix }}
+      runners: ${{ steps.parse-build-settings.outputs.runners }}
       image_prefix: ${{ steps.parse-build-settings.outputs.image_prefix }}
       tag_prefix: ${{ steps.parse-build-settings.outputs.tag_prefix }}
     steps:
@@ -89,6 +97,7 @@ jobs:
 
           echo "controller_matrix=${_controller_matrix}" >> "$GITHUB_OUTPUT"
           echo "slurmd_cw_matrix=${_slurmd_cw_matrix}" >> "$GITHUB_OUTPUT"
+          echo "runners=$(echo "${{ env.build-platforms }}" | yq -o=json eval . - | jq -c .)" >> "$GITHUB_OUTPUT"
 
           # Images are pushed as <CI_REGISTRY>/<image_prefix><name>:<tag_prefix>-<os>.
           # CI builds go under a registry path (e.g. dev/), releases to the registry root.
@@ -117,6 +126,7 @@ jobs:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       context: ./images
       dockerfile: ./images/Dockerfile
+      runners: ${{ needs.parse-build-settings.outputs.runners }}
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
       buildx-args: |
         --target controller
@@ -140,6 +150,7 @@ jobs:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       context: ./images
       dockerfile: ./images/Dockerfile
+      runners: ${{ needs.parse-build-settings.outputs.runners }}
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
       buildx-args: |
         --target controller-extras
@@ -163,6 +174,7 @@ jobs:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       context: ./images
       dockerfile: ./images/Dockerfile
+      runners: ${{ needs.parse-build-settings.outputs.runners }}
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
       buildx-args: |
         --target controller
@@ -186,6 +198,7 @@ jobs:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       context: ./images
       dockerfile: ./images/Dockerfile
+      runners: ${{ needs.parse-build-settings.outputs.runners }}
       tags: ${{ needs.parse-build-settings.outputs.tag_prefix }}-${{ matrix.build-settings.os }}
       buildx-args: |
         --target controller-extras
