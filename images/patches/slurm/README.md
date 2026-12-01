@@ -30,6 +30,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
+  - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
 
 ### 0001-max-server-threads
 
@@ -257,3 +258,18 @@ This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this
 upgrading to Slurm 26.05.6 or later.
 
 [d07dbd9cb9]: https://github.com/SchedMD/slurm/commit/d07dbd9cb986f335c423008e27dc2fdf819e9d78
+
+### 0028-refresh-batch-job-from-batch-host.patch
+
+With `0003-revert-no-dynamic-sort` applied, a healthy multi-node batch job can be ended as
+`NODE_FAIL` with `not found BatchStartTime after startup` after a `slurmctld` restart or
+reconfigure.
+
+`slurmctld` purges a batch job when its batch host registers and the job has not been seen for
+longer than `BatchStartTimeout`, but it only marks the job as seen when the job's lowest-index node
+registers. Upstream these are always the same node. Once 0003 re-sorts the node table they can
+differ, and whether the job is purged then depends on the order in which the two nodes register.
+
+This patch makes the seen check use the same test as the purge check: the registering node is the
+job's `batch_host`, looked up by name. The two checks can then no longer disagree, whatever order
+the node table is in. It can be removed together with `0003-revert-no-dynamic-sort`.
