@@ -117,7 +117,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@cf4285ad66860965bb9a8e2af099f59b9d4b9ef5 # unreleased: actions-public PR #19, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}
@@ -141,7 +141,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@cf4285ad66860965bb9a8e2af099f59b9d4b9ef5 # unreleased: actions-public PR #19, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}
@@ -165,7 +165,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@cf4285ad66860965bb9a8e2af099f59b9d4b9ef5 # unreleased: actions-public PR #19, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}
@@ -189,7 +189,7 @@ jobs:
     permissions:
       contents: read # required for accessing the repo contents
       packages: write # required for pushing images to GHCR
-    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@46b10782e653bfb369a5faf75576d929c6a30a2e # unreleased: actions-public PR #16, repin to its release
+    uses: coreweave/actions-public/.github/workflows/build-and-push.yaml@cf4285ad66860965bb9a8e2af099f59b9d4b9ef5 # unreleased: actions-public PR #19, repin to its release
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}
