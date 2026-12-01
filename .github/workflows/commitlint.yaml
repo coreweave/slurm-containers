@@ -13,8 +13,7 @@ permissions:
 
 jobs:
   commitlint:
-    runs-on: cw
-    container: docker.artifacts.coreweave.com/cw-github-actions-images-oci/github-semantic-release:v1.21.0
+    runs-on: cw-static-pub-x64-4c
     if: github.actor != 'dependabot[bot]'
     steps:
       - name: Checkout repository
