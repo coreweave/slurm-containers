@@ -31,6 +31,7 @@ licenses.
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
+  - [0029-report-reordered-job-nodes.patch](#0029-report-reordered-job-nodespatch)
 
 ### 0001-max-server-threads
 
@@ -266,3 +267,25 @@ it, so a batch job that is really missing is still purged.
 This patch is required for as long as `0003-revert-no-dynamic-sort` is carried. Slurm 26.11 chooses
 the batch host by topology rank while still refreshing from the lowest-index node, so check whether
 upstream needs the same change before removing it.
+
+### 0029-report-reordered-job-nodes.patch
+
+`slurmctld` stores a job's per node CPU, memory and core allocations as arrays in node table order
+and saves them that way. `0003-revert-no-dynamic-sort` re-sorts the node table on every restart and
+reconfigure, so the saved arrays of a running job can be read back against its nodes in a different
+order. Each node is then charged with the allocation of another node of the job: the scheduler
+treats cores that are in use as free and holds idle cores as allocated. Nothing upstream detects
+this unless the nodes differ in total core count, in which case the job is aborted.
+
+This patch does not correct the allocation. When job state is loaded it logs an error for each
+running or suspended job whose nodes changed order in the node table and whose nodes do not all
+hold the same CPU, memory and core allocation:
+
+```text
+error: JobId=30 nodes node-[005,002] changed order in the node table and hold different CPU, memory or core allocations, its resources are tracked against the wrong nodes
+```
+
+Jobs whose nodes all hold the same allocation, such as whole-node jobs on identical hardware, are
+not reported because reordering them changes nothing. GRES allocations are not compared.
+
+This patch is only useful while `0003-revert-no-dynamic-sort` is carried and can be removed with it.

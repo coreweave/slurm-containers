@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/slurmctld/read_config.c b/src/slurmctld/read_config.c
+index 3b2baee57d..34c65a9b77 100644
+--- a/src/slurmctld/read_config.c
++++ b/src/slurmctld/read_config.c
+@@ -1233,6 +1233,89 @@ static void _test_cgroup_plugin_use(void)
+ }
+
+
++/*
++ * Return true if the nodes of a job are no longer in the node table order
++ * recorded in its job_resrcs->nodes.
++ */
++static bool _job_nodes_reordered(job_resources_t *job_resrcs)
++{
++	hostlist_t *hl;
++	char *name;
++	node_record_t *node_ptr;
++	int last_inx = -1;
++	bool reordered = false;
++
++	if (!job_resrcs->nodes || !(hl = hostlist_create(job_resrcs->nodes)))
++		return false;
++
++	while (!reordered && (name = hostlist_shift(hl))) {
++		if ((node_ptr = find_node_record2(name))) {
++			if (node_ptr->index < last_inx)
++				reordered = true;
++			last_inx = node_ptr->index;
++		}
++		free(name);
++	}
++	hostlist_destroy(hl);
++
++	return reordered;
++}
++
++/*
++ * Return true if every node of a job holds the same CPU, memory and core
++ * allocation, in which case the order of its nodes makes no difference.
++ */
++static bool _job_nodes_alike(job_resources_t *job_resrcs)
++{
++	uint32_t node_cores;
++
++	if (!job_resrcs->sock_core_rep_count || !job_resrcs->core_bitmap ||
++	    (job_resrcs->sock_core_rep_count[0] < job_resrcs->nhosts))
++		return false;
++
++	node_cores = job_resrcs->sockets_per_node[0] *
++		     job_resrcs->cores_per_socket[0];
++	if (bit_size(job_resrcs->core_bitmap) !=
++	    (node_cores * job_resrcs->nhosts))
++		return false;
++
++	for (int n = 1; n < job_resrcs->nhosts; n++) {
++		if (job_resrcs->cpus &&
++		    (job_resrcs->cpus[n] != job_resrcs->cpus[0]))
++			return false;
++		if (job_resrcs->memory_allocated &&
++		    (job_resrcs->memory_allocated[n] !=
++		     job_resrcs->memory_allocated[0]))
++			return false;
++		for (int c = 0; c < node_cores; c++) {
++			if (bit_test(job_resrcs->core_bitmap,
++				     (n * node_cores) + c) !=
++			    bit_test(job_resrcs->core_bitmap, c))
++				return false;
++		}
++	}
++
++	return true;
++}
++
++/*
++ * The per node arrays of job_resrcs are stored in node table order. Report a
++ * running job whose nodes changed order, since each node is then charged
++ * with the allocation of another.
++ */
++static void _log_reordered_job_nodes(job_record_t *job_ptr)
++{
++	job_resources_t *job_resrcs = job_ptr->job_resrcs;
++
++	if (!job_resrcs ||
++	    (!IS_JOB_RUNNING(job_ptr) && !IS_JOB_SUSPENDED(job_ptr)))
++		return;
++
++	if (_job_nodes_reordered(job_resrcs) && !_job_nodes_alike(job_resrcs))
++		error("%pJ nodes %s changed order in the node table and hold different CPU, memory or core allocations, its resources are tracked against the wrong nodes",
++		      job_ptr, job_resrcs->nodes);
++}
++
+ static void _sync_steps_to_conf(job_record_t *job_ptr)
+ {
+ 	list_itr_t *step_iterator;
+@@ -1464,6 +1547,8 @@ void _sync_jobs_to_conf(void)
+ 			      job_ptr);
+ 			job_fail = true;
+ 		}
++		if (!job_fail)
++			_log_reordered_job_nodes(job_ptr);
+ 		if (!job_fail &&
+ 		    gres_job_revalidate(job_ptr->gres_list_req)) {
+ 			error("Aborting %pJ due to use of unsupported GRES options",
