@@ -38,9 +38,9 @@ env:
   # per-architecture tags into one multi-arch tag.
   build-platforms: |
     - arch: amd64
-      runner: cw-static-pub-x64-4c
+      runner: cw-static-pub-x64-16c
     - arch: arm64
-      runner: cw-static-pub-arm-4c
+      runner: cw-static-pub-arm-16c
 
   build-settings: |
     - os: ubuntu24.04
