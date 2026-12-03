@@ -37,7 +37,7 @@ Usage: (from repository root)
          When a commit is made, the license-header-check pre-commit hook
          will execute this script with the first two arguments being 'all'
          and '--staged-files' (the first specifies <EXT> and the second is used
-         to modify the script's behavior for pre-commit) and the rest being
+         to modify the behavior of the script for pre-commit) and the rest being
          the staged files.
 
 Example: (from repository root)
