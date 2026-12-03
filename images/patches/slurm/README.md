@@ -179,19 +179,6 @@ greater than the RealMemory value, which is the Pod memory request/limit.
 Fix: Preserve the existing calculation when physical memory is greater
 than the detected limit, and otherwise clamp MemSpecLimit to 0.
 
-### 0026-rebuild-priority-array-on-qos-change.patch
-
-Backport of SchedMD commit [d07dbd9cb9], included upstream starting with Slurm 26.05.6.
-
-When a job's requested QoS list grows, its existing `priority_array` can be too small for priority
-recalculation, causing an out-of-bounds write. The fix frees the array when the QoS list changes so
-the priority plugin rebuilds it at the new size.
-
-This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this patch when
-upgrading to Slurm 26.05.6 or later.
-
-[d07dbd9cb9]: https://github.com/SchedMD/slurm/commit/d07dbd9cb986f335c423008e27dc2fdf819e9d78
-
 ### 0028-refresh-batch-job-from-batch-host.patch
 
 With `0003-revert-no-dynamic-sort` applied, a healthy multi-node batch job can be ended as

@@ -3,7 +3,7 @@
 # SPDX-PackageName: slurm-containers
 ARG PARENT_IMAGE=ubuntu:22.04
 # Slurm version can be release version (ex. 22.05.7) or full git commit sha
-ARG SLURM_VERSION=26.05.4
+ARG SLURM_VERSION=26.05.6
 ARG S6_OVERLAY_VERSION=3.2.3.0
 ARG PYXIS_VERSION=0.24.0
 ARG ENROOT_VERSION=4.2.1
