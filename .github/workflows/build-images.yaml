@@ -48,7 +48,7 @@ env:
       libhdf5_hl_version: '310'
       libhdf5_cpp_version: '310'
     - os: ubuntu24.04
-      controller_parent_image: ubuntu:noble-20260210.1
+      controller_parent_image: ubuntu:noble-20261120.1
       python_version: '3.12'
       cuda:
         - name: cu129
@@ -71,7 +71,7 @@ env:
       libhdf5_hl_version: '100'
       libhdf5_cpp_version: 103-1
     - os: ubuntu22.04
-      controller_parent_image: ubuntu:jammy-20240911.1
+      controller_parent_image: ubuntu:jammy-20261114.1
       python_version: '3.10'
       cuda:
         - name: cu122
