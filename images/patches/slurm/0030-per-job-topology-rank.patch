@@ -1,0 +1,1255 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/slurm/slurm.h b/slurm/slurm.h
+index 9879dc6a04..1380a789b1 100644
+--- a/slurm/slurm.h
++++ b/slurm/slurm.h
+@@ -1106,7 +1106,10 @@ typedef enum {
+ 	SELECT_PACK_NODES = SLURM_BIT(9),
+ 	/* Prefer least-loaded device for shared GRES */
+ 	SELECT_LL_SHARED_GRES = SLURM_BIT(10),
+-	/* was SELECT_OTHER_CONS_TRES = SLURM_BIT(11), removed v24.05 */
++	/*
++	 * Disable topology node rank sort
++	 */
++	SELECT_NO_DIST_TOPO_BLOCK = SLURM_BIT(11),
+ 	/*
+ 	 * By default, distribute cores using a block approach inside the
+ 	 * nodes
+@@ -2076,6 +2079,7 @@ typedef struct {
+ 	char *node_list; /* nodelist corresponding to task layout */
+ 	uint16_t *cpus_per_node; /* cpus per node */
+ 	uint32_t *cpu_count_reps; /* how many nodes have same cpu count */
++	uint32_t *node_ranks; /* Topology rank of each node */
+ 	uint32_t num_hosts; /* number of hosts we have */
+ 	uint32_t num_tasks; /* number of tasks to distribute across these cpus*/
+ 	uint16_t *cpus_per_task; /* number of cpus per task */
+diff --git a/src/common/job_resources.c b/src/common/job_resources.c
+index 4c481599fb..0e6301b03e 100644
+--- a/src/common/job_resources.c
++++ b/src/common/job_resources.c
+@@ -326,6 +326,13 @@ extern job_resources_t *copy_job_resources(job_resources_t *job_resrcs_ptr)
+ 		       (sizeof(uint64_t) * job_resrcs_ptr->nhosts));
+ 	}
+
++	if (job_resrcs_ptr->node_ranks) {
++		new_layout->node_ranks =
++			xcalloc(new_layout->nhosts,
++				sizeof(*new_layout->node_ranks));
++		memcpy(new_layout->node_ranks, job_resrcs_ptr->node_ranks,
++		       (sizeof(*new_layout->node_ranks) * new_layout->nhosts));
++	}
+ 	/* Copy sockets_per_node, cores_per_socket and core_sock_rep_count */
+ 	new_layout->sockets_per_node = xcalloc(new_layout->nhosts,
+ 					       sizeof(uint16_t));
+@@ -370,6 +377,7 @@ extern void free_job_resources(job_resources_t **job_resrcs_pptr)
+ 		xfree(job_resrcs_ptr->memory_allocated);
+ 		xfree(job_resrcs_ptr->memory_used);
+ 		FREE_NULL_BITMAP(job_resrcs_ptr->node_bitmap);
++		xfree(job_resrcs_ptr->node_ranks);
+ 		xfree(job_resrcs_ptr->nodes);
+ 		xfree(job_resrcs_ptr->sock_core_rep_count);
+ 		xfree(job_resrcs_ptr->sockets_per_node);
+@@ -1432,6 +1440,8 @@ extern int extract_job_resources_node(job_resources_t *job, uint32_t node_id)
+ 		job->cpus_used[i] = job->cpus_used[i+1];
+ 		job->memory_allocated[i] = job->memory_allocated[i+1];
+ 		job->memory_used[i] = job->memory_used[i+1];
++		if (job->node_ranks)
++			job->node_ranks[i] = job->node_ranks[i + 1];
+ 	}
+
+ 	xfree(job->nodes);
+diff --git a/src/common/job_resources.h b/src/common/job_resources.h
+index c7c479540d..7b89a11615 100644
+--- a/src/common/job_resources.h
++++ b/src/common/job_resources.h
+@@ -118,6 +118,7 @@ struct job_resources {
+ 	uint32_t  next_step_node_inx;
+ 	uint32_t  nhosts;
+ 	bitstr_t *node_bitmap;
++	uint32_t *node_ranks;
+ 	uint32_t  node_req;
+ 	char	 *nodes;
+ 	uint32_t  ncpus;
+diff --git a/src/common/read_config.c b/src/common/read_config.c
+index f243b87b6b..b8306551b9 100644
+--- a/src/common/read_config.c
++++ b/src/common/read_config.c
+@@ -3551,7 +3551,10 @@ static int _parse_select_type_param(
+ 				       "CR_ONE_TASK_PER_CORE")) {
+ 			*param |= SELECT_ONE_TASK_PER_CORE;
+ 		} else if (!xstrcasecmp(str_parameters,
+-				       "CR_CORE_DEFAULT_DIST_BLOCK")) {
++					"CR_NO_DIST_TOPO_BLOCK")) {
++			*param |= SELECT_NO_DIST_TOPO_BLOCK;
++		} else if (!xstrcasecmp(str_parameters,
++					"CR_CORE_DEFAULT_DIST_BLOCK")) {
+ 			*param |= SELECT_CORE_DEFAULT_DIST_BLOCK;
+ 		} else if (!xstrcasecmp(str_parameters, "CR_LLN")) {
+ 			*param |= SELECT_LLN;
+diff --git a/src/common/slurm_step_layout.c b/src/common/slurm_step_layout.c
+index a42a1d5900..18afb46cd3 100644
+--- a/src/common/slurm_step_layout.c
++++ b/src/common/slurm_step_layout.c
+@@ -27,6 +27,7 @@
+  *  This file is patterned after hostlist.c, written by Mark Grondona and
+  *  Copyright (C) 2002 The Regents of the University of California.
+ \*****************************************************************************/
++#define _GNU_SOURCE
+
+ #include <stdlib.h>
+ #include <string.h>
+@@ -64,6 +65,26 @@ static int _task_layout_plane(slurm_step_layout_t *step_layout,
+ static int _task_layout_hostfile(slurm_step_layout_t *step_layout,
+ 				 const char *arbitrary_nodes);
+
++static int _task_layout_topo(slurm_step_layout_t *step_layout,
++			     uint32_t *node_ranks, uint16_t *cpus);
++
++static int _cmp_node_rank(const void *x, const void *y, void *ctx)
++{
++	uint32_t *node_ranks = ctx;
++	uint32_t ia = *(const uint32_t *) x;
++	uint32_t ib = *(const uint32_t *) y;
++
++	if (node_ranks[ia] > node_ranks[ib])
++		return 1;
++	else if (node_ranks[ia] < node_ranks[ib])
++		return -1;
++	if (ia > ib)
++		return 1;
++	else if (ia < ib)
++		return -1;
++	return 0;
++}
++
+ /*
+  * slurm_step_layout_create - determine how many tasks of a job will be
+  *                    run on each node. Distribution is influenced
+@@ -579,6 +600,9 @@ static int _init_task_layout(slurm_step_layout_req_t *step_layout_req,
+ 	else if ((step_layout->task_dist & SLURM_DIST_STATE_BASE)
+ 		 == SLURM_DIST_PLANE)
+ 		return _task_layout_plane(step_layout, cpus);
++	else if (step_layout_req->node_ranks)
++		return _task_layout_topo(step_layout,
++					 step_layout_req->node_ranks, cpus);
+ 	else
+ 		return _task_layout_block(step_layout, cpus);
+ }
+@@ -774,6 +798,56 @@ static int _task_layout_block(slurm_step_layout_t *step_layout, uint16_t *cpus)
+ 	return SLURM_SUCCESS;
+ }
+
++static int _task_layout_topo(slurm_step_layout_t *step_layout,
++			     uint32_t *node_ranks, uint16_t *cpus)
++{
++	int i, j, task_id = 0;
++	bool over_subscribe = false;
++	uint32_t *order_map =
++		xcalloc(step_layout->node_cnt, sizeof(*order_map));
++
++	for (i = 0; i < step_layout->node_cnt; i++) {
++		order_map[i] = i;
++	}
++	qsort_r(order_map, step_layout->node_cnt, sizeof(*order_map),
++		_cmp_node_rank, node_ranks);
++
++	/* To effectively deal with heterogeneous nodes, we fake a
++	 * cyclic distribution to determine how many tasks go on each
++	 * node and then make those assignments in a block fashion. */
++
++	for (j = 0; task_id < step_layout->task_cnt; j++) {
++		bool space_remaining = false;
++		for (i = 0; ((i < step_layout->node_cnt) &&
++			     (task_id < step_layout->task_cnt));
++		     i++) {
++			int idx = order_map[i];
++			if ((j < cpus[idx]) || over_subscribe) {
++				step_layout->tasks[idx]++;
++				task_id++;
++				if ((j + 1) < cpus[idx])
++					space_remaining = true;
++			}
++		}
++		if (!space_remaining)
++			over_subscribe = true;
++	}
++	/* Now distribute the tasks */
++	task_id = 0;
++	for (i = 0; i < step_layout->node_cnt; i++) {
++		int idx = order_map[i];
++		step_layout->tids[idx] =
++			xcalloc(step_layout->tasks[idx], sizeof(uint32_t));
++		for (j = 0; j < step_layout->tasks[idx]; j++) {
++			step_layout->tids[idx][j] = task_id;
++			task_id++;
++		}
++	}
++
++	xfree(order_map);
++
++	return SLURM_SUCCESS;
++}
+
+ /* distribute tasks across available nodes: allocate tasks to nodes
+  * in a cyclic fashion using available processors. once all available
+diff --git a/src/interfaces/select.c b/src/interfaces/select.c
+index 08c09e7d54..be5e21e667 100644
+--- a/src/interfaces/select.c
++++ b/src/interfaces/select.c
+@@ -194,6 +194,11 @@ extern char *select_type_param_string(uint16_t select_type_param)
+ 			strcat(select_str, ",");
+ 		strcat(select_str, "CR_ONE_TASK_PER_CORE");
+ 	}
++	if (select_type_param & SELECT_NO_DIST_TOPO_BLOCK) {
++		if (select_str[0])
++			strcat(select_str, ",");
++		strcat(select_str, "CR_NO_DIST_TOPO_BLOCK");
++	}
+ 	if (select_type_param & SELECT_CORE_DEFAULT_DIST_BLOCK) {
+ 		if (select_str[0])
+ 			strcat(select_str, ",");
+diff --git a/src/interfaces/topology.c b/src/interfaces/topology.c
+index 1d4591328b..852df56622 100644
+--- a/src/interfaces/topology.c
++++ b/src/interfaces/topology.c
+@@ -91,6 +91,8 @@ typedef struct slurm_topo_ops {
+ 	uint32_t (*get_fragmentation)(bitstr_t *node_mask, void *tctx);
+ 	void (*get_topology_str)(node_record_t *node_ptr,
+ 				 char **topology_str_ptr, topology_ctx_t *tctx);
++	int (*get_rank)(bitstr_t *node_bitmap, uint32_t **node_rank,
++			uint32_t *size, void *tctx);
+ } slurm_topo_ops_t;
+
+ /*
+@@ -120,6 +122,7 @@ static const char *syms[] = {
+ 	"topology_p_jobinfo_get",
+ 	"topology_p_get_fragmentation",
+ 	"topology_p_get_topology_str",
++	"topology_p_get_rank",
+ };
+
+ static slurm_topo_ops_t *ops = NULL;
+@@ -858,6 +861,16 @@ extern uint32_t topology_g_get_fragmentation(bitstr_t *node_mask)
+ 	return fragmentation;
+ }
+
++extern int topology_g_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
++			       uint32_t *size, int idx)
++{
++	xassert(plugin_inited);
++	xassert((idx >= 0) && (idx < tctx_num));
++
++	return (*(ops[tctx[idx].idx].get_rank))(node_bitmap, node_rank, size,
++						tctx[idx].plugin_ctx);
++}
++
+ extern void free_topology_ctx(topology_ctx_t *tctx_ptr)
+ {
+ 	if (tctx_ptr) {
+diff --git a/src/interfaces/topology.h b/src/interfaces/topology.h
+index e9619877a7..177de8786e 100644
+--- a/src/interfaces/topology.h
++++ b/src/interfaces/topology.h
+@@ -122,6 +122,9 @@ typedef struct topology_eval {
+ 	topology_ctx_t *tctx;
+ } topology_eval_t;
+
++/* Upper bits of node_rank represent the topology unit id */
++#define TOPO_RANK_ID_SHIFT 16
++
+ /*****************************************************************************\
+  *  Slurm topology functions
+ \*****************************************************************************/
+@@ -310,6 +313,8 @@ extern int topology_g_jobinfo_get(
+  */
+ extern uint32_t topology_g_get_fragmentation(bitstr_t *node_mask);
+
++extern int topology_g_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
++			       uint32_t *size, int idx);
+ /*
+  * topology_g_get_topology_str - return the node's topology_str according to
+  * the current topology configuration
+diff --git a/src/plugins/select/cons_tres/job_test.c b/src/plugins/select/cons_tres/job_test.c
+index 558ad85d17..4bf7fb00ab 100644
+--- a/src/plugins/select/cons_tres/job_test.c
++++ b/src/plugins/select/cons_tres/job_test.c
+@@ -2064,6 +2064,20 @@ alloc_job:
+ 	xfree(tres_mc_ptr);
+ 	_free_avail_res_array(avail_res_array);
+ 	free_core_array(&avail_cores);
++
++	if ((error_code == SLURM_SUCCESS) && (job_res->nhosts > 1) &&
++	    !(slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK)) {
++		uint32_t cnt = 0;
++		error_code =
++			topology_g_get_rank(job_res->node_bitmap,
++					    &(job_res->node_ranks), &cnt,
++					    job_ptr->part_ptr->topology_idx);
++		if (job_res->node_ranks && (cnt != job_res->nhosts))
++			error_code = SLURM_ERROR;
++		if (error_code)
++			error("problem building node_ranks array");
++	}
++
+ 	if (error_code != SLURM_SUCCESS) {
+ 		free_job_resources(&job_ptr->job_resrcs);
+ 		return error_code;
+diff --git a/src/plugins/topology/block/topology_block.c b/src/plugins/topology/block/topology_block.c
+index 4be0ab06b3..69b2f9c55a 100644
+--- a/src/plugins/topology/block/topology_block.c
++++ b/src/plugins/topology/block/topology_block.c
+@@ -299,6 +299,45 @@ extern int topology_p_whole_topo(bitstr_t *node_mask, void *tctx)
+ 	return SLURM_SUCCESS;
+ }
+
++extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
++			       uint32_t *size, void *tctx)
++{
++	uint32_t count = 0;
++	block_context_t *ctx = tctx;
++
++	xassert(node_rank);
++	xassert(size);
++
++	*node_rank = NULL;
++	*size = 0;
++
++	if (!node_bitmap)
++		return SLURM_SUCCESS;
++
++	count = bit_set_count(node_bitmap);
++
++	if (!count)
++		return SLURM_SUCCESS;
++
++	*node_rank = xcalloc(count, sizeof(**node_rank));
++	*size = count;
++
++	count = 0;
++	for (int i = 0; next_node_bitmap(node_bitmap, &i); i++) {
++		block_record_t *block_ptr = ctx->block_record_table;
++		for (int j = 0; j < ctx->block_count; j++, block_ptr++) {
++			if (bit_test(block_ptr->node_bitmap, i)) {
++				(*node_rank)[count] = block_ptr->block_index
++						      << TOPO_RANK_ID_SHIFT;
++				break;
++			}
++		}
++		count++;
++	}
++
++	return SLURM_SUCCESS;
++}
++
+ /*
+  * Get bitmap of nodes in block
+  *
+diff --git a/src/plugins/topology/flat/topology_flat.c b/src/plugins/topology/flat/topology_flat.c
+index 393ed0fc66..e66d8b95d2 100644
+--- a/src/plugins/topology/flat/topology_flat.c
++++ b/src/plugins/topology/flat/topology_flat.c
+@@ -117,6 +117,18 @@ extern int topology_p_whole_topo(bitstr_t *node_mask, void *tctx)
+ 	return SLURM_SUCCESS;
+ }
+
++extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
++			       uint32_t *size, void *tctx)
++{
++	xassert(node_rank);
++	xassert(size);
++
++	*node_rank = NULL;
++	*size = 0;
++
++	return SLURM_SUCCESS;
++}
++
+ extern bitstr_t *topology_p_get_bitmap(char *name)
+ {
+ 	return NULL;
+diff --git a/src/plugins/topology/tree/topology_tree.c b/src/plugins/topology/tree/topology_tree.c
+index c00236d11e..389284570e 100644
+--- a/src/plugins/topology/tree/topology_tree.c
++++ b/src/plugins/topology/tree/topology_tree.c
+@@ -248,6 +248,50 @@ extern int topology_p_whole_topo(bitstr_t *node_mask, void *tctx)
+ 	return SLURM_SUCCESS;
+ }
+
++extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
++			       uint32_t *size, void *tctx)
++{
++	uint32_t count = 0;
++	tree_context_t *ctx = tctx;
++
++	xassert(node_rank);
++	xassert(size);
++
++	*node_rank = NULL;
++	*size = 0;
++
++	if (!node_bitmap)
++		return SLURM_SUCCESS;
++
++	count = bit_set_count(node_bitmap);
++
++	if (!count)
++		return SLURM_SUCCESS;
++
++	*node_rank = xcalloc(count, sizeof(**node_rank));
++	*size = count;
++
++	count = 0;
++	for (int i = 0; next_node_bitmap(node_bitmap, &i); i++) {
++		switch_record_t *switch_ptr = ctx->switch_table;
++		uint32_t switch_rank = 1;
++
++		for (int j = 0; j < ctx->switch_count; j++, switch_ptr++) {
++			if (switch_ptr->level != 0)
++				continue;
++			if (bit_test(switch_ptr->node_bitmap, i)) {
++				(*node_rank)[count] = switch_rank
++						      << TOPO_RANK_ID_SHIFT;
++				break;
++			}
++			switch_rank++;
++		}
++		count++;
++	}
++
++	return SLURM_SUCCESS;
++}
++
+ /*
+  * Get bitmap of nodes in switch
+  *
+diff --git a/src/slurmd/slurmstepd/slurmstepd.c b/src/slurmd/slurmstepd/slurmstepd.c
+index 07fe62442b..013f8bf960 100644
+--- a/src/slurmd/slurmstepd/slurmstepd.c
++++ b/src/slurmd/slurmstepd/slurmstepd.c
+@@ -239,8 +239,6 @@ static int _foreach_job_node_array(void *x, void *arg)
+ 	config_record_t *config_ptr =
+ 		config_record_from_node_record(job_node_ptr);
+
+-	*table_index = bit_ffs_from_bit(job_step_ptr->node_bitmap, *table_index);
+-
+ 	job_node_ptr->config_ptr = config_ptr;
+ 	insert_node_record_at(job_node_ptr, *table_index);
+
+@@ -263,10 +261,11 @@ static void _setup_stepmgr_nodes(void)
+
+ 	xassert(job_node_array);
+ 	/*
+-	 * next_node_bitmap() asserts
+-	 * bit_size(node_bitmap) == node_record_count
++	 * Use job node count (dense table) instead of cluster-wide
++	 * node_record_count. Nodes are inserted at sequential positions
++	 * 0, 1, 2, ... making the table dense.
+ 	 */
+-	node_record_count = bit_size(job_step_ptr->node_bitmap);
++	node_record_count = list_count(job_node_array);
+ 	grow_node_record_table_ptr();
+ 	list_for_each(job_node_array, _foreach_job_node_array, &table_index);
+ }
+@@ -276,15 +275,38 @@ static void _init_stepd_stepmgr(void)
+ 	if (!job_step_ptr)
+ 		return;
+
+-	stepd_stepmgr_ops.up_node_bitmap =
+-		bit_alloc(bit_size(job_step_ptr->node_bitmap));
++	/*
++	 * Build dense node table first so that node_record_count is
++	 * job-sized and node_name2bitmap() can rebuild bitmaps using
++	 * the local node table.
++	 */
++	_setup_stepmgr_nodes();
++
++	/*
++	 * Rebuild job_ptr->node_bitmap from the hostname string using
++	 * the stepmgr's own node table (job-relative indices).
++	 */
++	FREE_NULL_BITMAP(job_step_ptr->node_bitmap);
++	if (node_name2bitmap(job_step_ptr->nodes, false,
++			     &job_step_ptr->node_bitmap, NULL))
++		fatal("Failed to rebuild job node_bitmap from nodes: %s",
++		      job_step_ptr->nodes);
++
++	node_features_build_active_list(job_step_ptr);
++
++	/*
++	 * Rebuild job_resrcs->node_bitmap from job_resrcs->nodes using
++	 * the stepmgr's node table (mirrors slurmctld's reset_node_bitmap
++	 * on restart/reconfig).
++	 */
++	if (reset_node_bitmap(job_step_ptr))
++		fatal("Failed to set resources bitmap");
++
++	stepd_stepmgr_ops.up_node_bitmap = bit_alloc(node_record_count);
+ 	bit_set_all(stepd_stepmgr_ops.up_node_bitmap);
+ 	stepmgr_init(&stepd_stepmgr_ops);
+ 	reserve_port_stepmgr_init(job_step_ptr);
+
+-	_setup_stepmgr_nodes();
+-	node_features_build_active_list(job_step_ptr);
+-
+ 	acct_storage_g_init();
+
+ 	slurm_thread_create(&time_limit_thread_id, _step_time_limit_thread,
+diff --git a/src/stepmgr/stepmgr.c b/src/stepmgr/stepmgr.c
+index 87eec63117..78de920826 100644
+--- a/src/stepmgr/stepmgr.c
++++ b/src/stepmgr/stepmgr.c
+@@ -74,6 +74,7 @@
+ #include "src/interfaces/mcs.h"
+ #include "src/interfaces/select.h"
+ #include "src/interfaces/switch.h"
++#include "src/interfaces/topology.h"
+
+ #include "src/stepmgr/gres_stepmgr.h"
+ #include "src/stepmgr/srun_comm.h"
+@@ -96,6 +97,11 @@ typedef struct {
+ 	list_t *node_gres_list;
+ } foreach_gres_filter_t;
+
++typedef struct {
++	uint32_t node_inx;
++	uint32_t node_rank;
++} node_rank_order_t;
++
+ static void _build_pending_step(job_record_t *job_ptr,
+ 				job_step_create_request_msg_t *step_specs);
+ static int _step_partial_comp(step_record_t *step_ptr,
+@@ -115,7 +121,9 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 				  uint32_t node_count, int *return_code);
+ static bitstr_t *_pick_step_nodes_cpus(job_record_t *job_ptr,
+ 				       bitstr_t *nodes_bitmap, int node_cnt,
+-				       int cpu_cnt, uint32_t *usable_cpu_cnt);
++				       int cpu_cnt, uint32_t *usable_cpu_cnt,
++				       node_rank_order_t *order_map,
++				       int order_cnt);
+ static void _step_dealloc_lps(step_record_t *step_ptr);
+ static step_record_t *_build_interactive_step(
+ 	job_record_t *job_ptr_in,
+@@ -726,84 +734,149 @@ static void _wake_pending_steps(job_record_t *job_ptr)
+ 	list_delete_all(job_ptr->step_list, _wake_steps, &args);
+ }
+
+-/* Set cur_inx to the next round-robin node index */
+-static int _next_node_inx(int *cur_inx, int *check_cnt, int len, int node_cnt,
+-			  bitstr_t *nodes_bitmap, bitstr_t **picked_node_bitmap,
+-			  int start_inx)
++/*
++ * Set node_inx to the next node in the order map
++ *
++ * IN/OUT cur_pos - current position in order_map
++ * IN/OUT check_cnt - how many nodes returned so far
++ * IN node_cnt - max nodes to return
++ * IN nodes_bitmap - nodes available
++ * IN start_pos - starting position in order_map
++ * IN order_map - array of (node_inx, node_rank) for all job nodes
++ * IN order_cnt - number of entries in order_map
++ * OUT node_inx - the selected node index
++ * RET SLURM_SUCCESS or SLURM_ERROR when exhausted
++ */
++static int _next_node_inx(int *cur_pos, int *check_cnt, int node_cnt,
++			  bitstr_t *nodes_bitmap, int start_pos,
++			  node_rank_order_t *order_map, int order_cnt,
++			  int *node_inx)
+ {
+-	bool wrapped = false;
+-	xassert(cur_inx);
++	int iter_cnt = 0;
++
++	xassert(cur_pos);
+ 	xassert(check_cnt);
+ 	xassert(nodes_bitmap);
+-	xassert(picked_node_bitmap);
++	xassert(order_map);
++	xassert(order_cnt > 0);
++	xassert(node_inx);
++
++	if (*check_cnt >= node_cnt)
++		return SLURM_ERROR;
+
+ 	if (*check_cnt == 0) {
+-		*cur_inx = start_inx;
++		*cur_pos = start_pos;
+ 	} else {
+-		*cur_inx = (*cur_inx + 1) % len;
+-		wrapped = *cur_inx <= start_inx;
+-		if (*cur_inx == start_inx)
+-			return SLURM_ERROR; /* Normal break case */
++		*cur_pos = (*cur_pos + 1) % order_cnt;
++		if (*cur_pos == start_pos)
++			return SLURM_ERROR;
+ 	}
+
+-	if (*check_cnt >= node_cnt)
+-		return SLURM_ERROR; /* Normal break case */
++	while (iter_cnt < order_cnt) {
++		int candidate = order_map[*cur_pos].node_inx;
+
+-	*cur_inx = bit_ffs_from_bit(nodes_bitmap, *cur_inx);
++		if (bit_test(nodes_bitmap, candidate)) {
++			*node_inx = candidate;
++			(*check_cnt)++;
++			return SLURM_SUCCESS;
++		}
+
+-	if (wrapped && (*cur_inx >= start_inx))
+-		return SLURM_ERROR; /* Normal break case */
++		*cur_pos = (*cur_pos + 1) % order_cnt;
++		if (*cur_pos == start_pos)
++			break;
++		iter_cnt++;
++	}
+
+-	if (*cur_inx < 0) {
+-		/* This should never happen */
+-		xassert(false);
+-		FREE_NULL_BITMAP(*picked_node_bitmap);
+-		return SLURM_ERROR;
++	return SLURM_ERROR;
++}
++
++static int _cmp_node_rank(const void *x, const void *y)
++{
++	const node_rank_order_t *nx = x;
++	const node_rank_order_t *ny = y;
++
++	if (nx->node_rank > ny->node_rank)
++		return 1;
++	else if (nx->node_rank < ny->node_rank)
++		return -1;
++	if (nx->node_inx > ny->node_inx)
++		return 1;
++	else if (nx->node_inx < ny->node_inx)
++		return -1;
++	return 0;
++}
++
++/*
++ * Advance past the current topology unit in order_map, returning the index of
++ * the first entry whose node_rank differs from order_map[pos].
++ */
++static int _next_rank_start(node_rank_order_t *order_map, int order_cnt,
++			    int pos)
++{
++	uint32_t cur_unit = order_map[pos].node_rank >> TOPO_RANK_ID_SHIFT;
++	int next = (pos + 1) % order_cnt;
++
++	/* Sorted array: if first and last share the same unit. */
++	if ((order_map[0].node_rank >> TOPO_RANK_ID_SHIFT) ==
++	    (order_map[order_cnt - 1].node_rank >> TOPO_RANK_ID_SHIFT))
++		return next;
++
++	while (next != pos) {
++		if ((order_map[next].node_rank >> TOPO_RANK_ID_SHIFT) !=
++		    cur_unit)
++			return next;
++		next = (next + 1) % order_cnt;
+ 	}
+
+-	(*check_cnt)++;
+-	return SLURM_SUCCESS;
++	/* It should never happen with sorted order_map */
++	return (pos + 1) % order_cnt;
+ }
+
+ /* Pick nodes to be allocated to a job step. If a CPU count is also specified,
+  * then select nodes with a sufficient CPU count.
+  * IN job_ptr - job to contain step allocation
+- * IN/OUT node_bitmap - nodes available (IN), selectect for use (OUT)
++ * IN node_bitmap - nodes available (IN)
+  * IN node_cnt - step node count specification
+  * IN cpu_cnt - step CPU count specification
+  * IN usable_cpu_cnt - count of usable CPUs on each node in node_bitmap
++ * RET nodes selected for use
+  */
+ static bitstr_t *_pick_step_nodes_cpus(job_record_t *job_ptr,
+ 				       bitstr_t *nodes_bitmap, int node_cnt,
+-				       int cpu_cnt, uint32_t *usable_cpu_cnt)
++				       int cpu_cnt, uint32_t *usable_cpu_cnt,
++				       node_rank_order_t *order_map,
++				       int order_cnt)
+ {
+ 	bitstr_t *picked_node_bitmap = NULL;
+ 	int *usable_cpu_array;
+ 	int cpu_target;	/* Target number of CPUs per allocated node */
+ 	int rem_nodes, rem_cpus, save_rem_nodes, save_rem_cpus;
+-	int i;
+-	int start_inx, bit_len, check_cnt;
++	int i, pos = 0, check_cnt, node_inx;
++	int start_pos;
+
+ 	xassert(node_cnt > 0);
+ 	xassert(nodes_bitmap);
+ 	xassert(usable_cpu_cnt);
++	xassert(order_map);
++	xassert(order_cnt > 0);
+
+ 	picked_node_bitmap = bit_alloc(node_record_count);
+-	start_inx = job_ptr->job_resrcs->next_step_node_inx;
+-	bit_len = bit_fls(nodes_bitmap) + 1;
+-	if (start_inx >= bit_len)
+-		start_inx = 0;
++	start_pos = job_ptr->job_resrcs->next_step_node_inx;
++	if (start_pos >= order_cnt)
++		start_pos = 0;
+
+ 	cpu_target = ROUNDUP(cpu_cnt, node_cnt);
+ 	if (cpu_target > 1024)
+ 		info("%s: high cpu_target (%d)", __func__, cpu_target);
+ 	if ((cpu_cnt <= node_cnt) || (cpu_target > 1024)) {
+ 		check_cnt = 0;
+-		while (_next_node_inx(&i, &check_cnt, bit_len, node_cnt,
+-				      nodes_bitmap, &picked_node_bitmap,
+-				      start_inx) == SLURM_SUCCESS)
+-			bit_set(picked_node_bitmap, i);
++		while (_next_node_inx(&pos, &check_cnt, node_cnt, nodes_bitmap,
++				      start_pos, order_map, order_cnt,
++				      &node_inx) == SLURM_SUCCESS)
++			bit_set(picked_node_bitmap, node_inx);
+
++		job_ptr->job_resrcs->next_step_node_inx =
++			_next_rank_start(order_map, order_cnt, pos);
+ 		return picked_node_bitmap;
+ 	}
+
+@@ -812,18 +885,20 @@ static bitstr_t *_pick_step_nodes_cpus(job_record_t *job_ptr,
+ 	rem_nodes = node_cnt;
+ 	rem_cpus  = cpu_cnt;
+ 	check_cnt = 0;
+-	while (_next_node_inx(&i, &check_cnt, bit_len, bit_len, nodes_bitmap,
+-			      &picked_node_bitmap, start_inx) ==
+-	       SLURM_SUCCESS) {
+-		if (usable_cpu_cnt[i] < cpu_target) {
+-			usable_cpu_array[usable_cpu_cnt[i]]++;
++	while (_next_node_inx(&pos, &check_cnt, order_cnt, nodes_bitmap,
++			      start_pos, order_map, order_cnt,
++			      &node_inx) == SLURM_SUCCESS) {
++		if (usable_cpu_cnt[node_inx] < cpu_target) {
++			usable_cpu_array[usable_cpu_cnt[node_inx]]++;
+ 			continue;
+ 		}
+-		bit_set(picked_node_bitmap, i);
+-		rem_cpus -= usable_cpu_cnt[i];
++		bit_set(picked_node_bitmap, node_inx);
++		rem_cpus -= usable_cpu_cnt[node_inx];
+ 		rem_nodes--;
+ 		if ((rem_cpus <= 0) && (rem_nodes <= 0)) {
+ 			/* Satisfied request */
++			job_ptr->job_resrcs->next_step_node_inx =
++				_next_rank_start(order_map, order_cnt, pos);
+ 			xfree(usable_cpu_array);
+ 			return picked_node_bitmap;
+ 		}
+@@ -863,19 +938,21 @@ static bitstr_t *_pick_step_nodes_cpus(job_record_t *job_ptr,
+
+ 	/* Pick nodes with CPU counts below original target */
+ 	check_cnt = 0;
+-	while (_next_node_inx(&i, &check_cnt, bit_len, bit_len, nodes_bitmap,
+-			      &picked_node_bitmap, start_inx) ==
+-	       SLURM_SUCCESS) {
+-		if (usable_cpu_cnt[i] >= cpu_target)
++	while (_next_node_inx(&pos, &check_cnt, order_cnt, nodes_bitmap,
++			      start_pos, order_map, order_cnt,
++			      &node_inx) == SLURM_SUCCESS) {
++		if (usable_cpu_cnt[node_inx] >= cpu_target)
+ 			continue;	/* already picked */
+-		if (usable_cpu_array[usable_cpu_cnt[i]] == 0)
++		if (usable_cpu_array[usable_cpu_cnt[node_inx]] == 0)
+ 			continue;
+-		usable_cpu_array[usable_cpu_cnt[i]]--;
+-		bit_set(picked_node_bitmap, i);
+-		rem_cpus -= usable_cpu_cnt[i];
++		usable_cpu_array[usable_cpu_cnt[node_inx]]--;
++		bit_set(picked_node_bitmap, node_inx);
++		rem_cpus -= usable_cpu_cnt[node_inx];
+ 		rem_nodes--;
+ 		if ((rem_cpus <= 0) && (rem_nodes <= 0)) {
+ 			/* Satisfied request */
++			job_ptr->job_resrcs->next_step_node_inx =
++				_next_rank_start(order_map, order_cnt, pos);
+ 			xfree(usable_cpu_array);
+ 			return picked_node_bitmap;
+ 		}
+@@ -892,7 +969,7 @@ static bitstr_t *_pick_step_nodes_cpus(job_record_t *job_ptr,
+ static int _mark_busy_nodes(void *x, void *arg)
+ {
+ 	step_record_t *step_ptr = (step_record_t *) x;
+-	bitstr_t *busy = (bitstr_t *) arg;
++	bitstr_t *nodes_idle = arg;
+
+ 	if (step_ptr->state < JOB_RUNNING)
+ 		return 0;
+@@ -913,7 +990,7 @@ static int _mark_busy_nodes(void *x, void *arg)
+ 		return 0;
+ 	}
+
+-	bit_or(busy, step_ptr->step_node_bitmap);
++	bit_and_not(nodes_idle, step_ptr->step_node_bitmap);
+
+ 	if (slurm_conf.debug_flags & DEBUG_FLAG_STEPS) {
+ 		char *temp;
+@@ -1072,15 +1149,17 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ {
+ 	node_record_t *node_ptr;
+ 	bitstr_t *nodes_avail = NULL, *nodes_idle = NULL;
+-	bitstr_t *select_nodes_avail = NULL;
+ 	bitstr_t *nodes_picked = NULL, *node_tmp = NULL;
+ 	int error_code, nodes_picked_cnt = 0, cpus_picked_cnt = 0;
+-	int cpu_cnt, i;
++	int cpu_cnt;
+ 	int mem_blocked_nodes = 0, mem_blocked_cpus = 0;
+ 	int job_blocked_nodes = 0, job_blocked_cpus = 0;
+ 	int gres_invalid_nodes = 0;
+ 	job_resources_t *job_resrcs_ptr = job_ptr->job_resrcs;
+ 	uint32_t *usable_cpu_cnt = NULL;
++	uint32_t orig_next_step_node_inx = 0;
++	node_rank_order_t *order_map = NULL;
++	int order_cnt = 0;
+ 	gres_stepmgr_step_test_args_t gres_test_args = {
+ 		.cpus_per_task = cpus_per_task,
+ 		.first_step_node = true,
+@@ -1097,6 +1176,8 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 	xassert(job_resrcs_ptr->cpus);
+ 	xassert(job_resrcs_ptr->cpus_used);
+
++	orig_next_step_node_inx = job_resrcs_ptr->next_step_node_inx;
++
+ 	*return_code = SLURM_SUCCESS;
+ 	if (job_ptr->node_bitmap == NULL) {
+ 		*return_code = ESLURM_REQUESTED_NODE_CONFIG_UNAVAILABLE;
+@@ -1111,8 +1192,8 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		return NULL;
+ 	}
+
+-	if (!nodes_avail)
+-		nodes_avail = bit_copy (job_ptr->node_bitmap);
++	nodes_avail = bit_copy(job_ptr->node_bitmap);
++
+ 	bit_and(nodes_avail, stepmgr_ops->up_node_bitmap);
+
+ 	if (step_spec->exc_nodes) {
+@@ -1192,7 +1273,6 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 				 * for it to start responding again.
+ 				 */
+ 				FREE_NULL_BITMAP(nodes_avail);
+-				FREE_NULL_BITMAP(select_nodes_avail);
+ 				*return_code = ESLURM_NODES_BUSY;
+ 				return NULL;
+ 			}
+@@ -1211,7 +1291,6 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 	    (step_spec->pn_min_memory >
+ 	     job_ptr->details->pn_min_memory)) {
+ 		FREE_NULL_BITMAP(nodes_avail);
+-		FREE_NULL_BITMAP(select_nodes_avail);
+ 		*return_code = ESLURM_INVALID_TASK_MEMORY;
+ 		return NULL;
+ 	}
+@@ -1356,7 +1435,6 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 					log_flag(STEPS, "%s: %pJ All nodes in allocation required, but can't use them now",
+ 						 __func__, job_ptr);
+ 					FREE_NULL_BITMAP(nodes_avail);
+-					FREE_NULL_BITMAP(select_nodes_avail);
+ 					xfree(usable_cpu_cnt);
+ 					*return_code = ESLURM_NODES_BUSY;
+ 					if (total_tasks == 0 &&
+@@ -1387,7 +1465,6 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		log_flag(STEPS, "%s: Never able to satisfy the GRES request for this step",
+ 			 __func__);
+ 		FREE_NULL_BITMAP(nodes_avail);
+-		FREE_NULL_BITMAP(select_nodes_avail);
+ 		xfree(usable_cpu_cnt);
+ 		return NULL;
+ 	}
+@@ -1396,7 +1473,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 	    (!step_spec->node_list ||
+ 	     ((step_spec->task_dist & SLURM_DIST_STATE_BASE) !=
+ 	      SLURM_DIST_ARBITRARY))) { /* use all nodes */
+-		if ((step_spec->num_tasks == NO_VAL) && nodes_avail &&
++		if ((step_spec->num_tasks == NO_VAL) &&
+ 		    !(step_spec->flags & SSF_EXT_LAUNCHER)) {
+ 			_set_max_num_tasks(step_spec, job_ptr, nodes_avail,
+ 					   cpus_per_task);
+@@ -1410,17 +1487,24 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+
+ 		job_resrcs_ptr->next_step_node_inx = 0;
+ 		xfree(usable_cpu_cnt);
+-		FREE_NULL_BITMAP(select_nodes_avail);
+ 		return nodes_avail;
+ 	}
+
+-	if (select_nodes_avail) {
+-		/*
+-		 * The select plugin told us these were the only ones we could
+-		 * choose from.  If it doesn't fit here then defer request
+-		 */
+-		bit_and(nodes_avail, select_nodes_avail);
+-		FREE_NULL_BITMAP(select_nodes_avail);
++	order_cnt = bit_set_count(job_resrcs_ptr->node_bitmap);
++	if (order_cnt > 0) {
++		order_map = xcalloc(order_cnt, sizeof(*order_map));
++		for (int node_idx = 0, map_idx = 0;
++		     next_node_bitmap(job_resrcs_ptr->node_bitmap, &node_idx);
++		     node_idx++) {
++			order_map[map_idx].node_inx = node_idx;
++			if (job_resrcs_ptr->node_ranks)
++				order_map[map_idx].node_rank =
++					job_resrcs_ptr->node_ranks[map_idx];
++			map_idx++;
++		}
++		if (job_resrcs_ptr->node_ranks)
++			qsort(order_map, order_cnt, sizeof(*order_map),
++			      _cmp_node_rank);
+ 	}
+
+ 	/*
+@@ -1551,7 +1635,9 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 	if (step_spec->relative != NO_VAL16) {
+ 		/*
+ 		 * Remove first (step_spec->relative) nodes from
+-		 * available list
++		 * available list. Relative placement must always start at the
++		 * first remaining node after the offset is applied rather than
++		 * using the cyclic next-step index from prior allocations.
+ 		 */
+ 		bitstr_t *relative_nodes = NULL;
+ 		relative_nodes = bit_pick_cnt(job_ptr->node_bitmap,
+@@ -1563,11 +1649,10 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		}
+ 		bit_and_not(nodes_avail, relative_nodes);
+ 		FREE_NULL_BITMAP(relative_nodes);
++		job_resrcs_ptr->next_step_node_inx = 0;
+ 	} else {
+-		nodes_idle = bit_alloc (bit_size (nodes_avail) );
++		nodes_idle = bit_copy(nodes_avail);
+ 		list_for_each(job_ptr->step_list, _mark_busy_nodes, nodes_idle);
+-		bit_not(nodes_idle);
+-		bit_and(nodes_idle, nodes_avail);
+ 	}
+
+ 	if (slurm_conf.debug_flags & DEBUG_FLAG_STEPS) {
+@@ -1590,7 +1675,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		uint32_t cnt = 0;
+ 		bitstr_t *node_bitmap = NULL;
+
+-		if ((step_spec->flags & SSF_OVERLAP_FORCE) && nodes_avail) {
++		if ((step_spec->flags & SSF_OVERLAP_FORCE)) {
+ 			cnt = bit_set_count(nodes_avail);
+ 			node_bitmap = nodes_avail;
+ 		} else if (nodes_idle) {
+@@ -1624,6 +1709,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 	    (job_resrcs_ptr->cpu_array_value)) {
+ 		uint32_t cpu_count = step_spec->cpu_count;
+ 		uint16_t req_tpc;
++		uint32_t nodes_needed;
+ 		/*
+ 		 * Expand cpu account to account for blocked/used threads when
+ 		 * using threads-per-core. See _step_[de]alloc_lps() for similar
+@@ -1665,10 +1751,9 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 			}
+ 		}
+
+-		i = ROUNDUP(cpu_count, job_resrcs_ptr->cpu_array_value[0]);
+-		step_spec->min_nodes = (i > step_spec->min_nodes) ?
+-			i : step_spec->min_nodes ;
+-
++		nodes_needed =
++			ROUNDUP(cpu_count, job_resrcs_ptr->cpu_array_value[0]);
++		step_spec->min_nodes = MAX(nodes_needed, step_spec->min_nodes);
+ 		/*
+ 		 * If we are trying to pack the nodes we only want the minimum
+ 		 * it takes to satisfy the request.
+@@ -1699,10 +1784,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		 * step we can never test if the step requested too
+ 		 * many CPUs, too much memory, etc. so we just bail right here.
+ 		 */
+-		if (nodes_avail)
+-			node_avail_cnt = bit_set_count(nodes_avail);
+-		else
+-			node_avail_cnt = 0;
++		node_avail_cnt = bit_set_count(nodes_avail);
+ 		if ((node_avail_cnt + nodes_picked_cnt) <
+ 		    step_spec->min_nodes) {
+ 			log_flag(STEPS, "%s: Step requested more nodes (%u) than are available (%d), deferring step until enough nodes are available.",
+@@ -1726,10 +1808,11 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 						     step_spec->max_nodes,
+ 						     node_avail_cnt,
+ 						     nodes_picked_cnt);
+-			node_tmp = _pick_step_nodes_cpus(job_ptr, nodes_idle,
+-							 nodes_needed,
+-							 cpus_needed,
+-							 usable_cpu_cnt);
++			node_tmp =
++				_pick_step_nodes_cpus(job_ptr, nodes_idle,
++						      nodes_needed, cpus_needed,
++						      usable_cpu_cnt, order_map,
++						      order_cnt);
+ 			if (node_tmp) {
+ 				bit_or(nodes_picked, node_tmp);
+ 				bit_and_not(nodes_idle, node_tmp);
+@@ -1739,10 +1822,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 				nodes_needed = 0;
+ 			}
+ 		}
+-		if (nodes_avail)
+-			node_avail_cnt = bit_set_count(nodes_avail);
+-		else
+-			node_avail_cnt = 0;
++		node_avail_cnt = bit_set_count(nodes_avail);
+ 		if ((nodes_needed > 0) &&
+ 		    (node_avail_cnt >= nodes_needed)) {
+ 			cpus_needed = _opt_cpu_cnt(step_spec->cpu_count,
+@@ -1752,10 +1832,11 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 						     step_spec->max_nodes,
+ 						     node_avail_cnt,
+ 						     nodes_picked_cnt);
+-			node_tmp = _pick_step_nodes_cpus(job_ptr, nodes_avail,
+-							 nodes_needed,
+-							 cpus_needed,
+-							 usable_cpu_cnt);
++			node_tmp =
++				_pick_step_nodes_cpus(job_ptr, nodes_avail,
++						      nodes_needed, cpus_needed,
++						      usable_cpu_cnt, order_map,
++						      order_cnt);
+ 			if (node_tmp == NULL) {
+ 				/* Count of nodes already picked for step */
+ 				int pick_node_cnt = bit_set_count(nodes_avail);
+@@ -1803,28 +1884,26 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 					      usable_cpu_cnt);
+ 		if ((step_spec->cpu_count > cpus_picked_cnt) &&
+ 		    (step_spec->max_nodes > nodes_picked_cnt)) {
++			int node_idx = 0;
+ 			/* Attempt to add more nodes to allocation */
+ 			nodes_picked_cnt = bit_set_count(nodes_picked);
+ 			while (step_spec->cpu_count > cpus_picked_cnt) {
+-				node_tmp = bit_pick_cnt(nodes_avail, 1);
+-				if (node_tmp == NULL)
++				node_idx =
++					bit_ffs_from_bit(nodes_avail, node_idx);
++				if (node_idx < 0)
+ 					break;
+
+-				cpu_cnt = _count_cpus(job_ptr, node_tmp,
+-						      usable_cpu_cnt);
++				cpu_cnt = usable_cpu_cnt[node_idx];
++				bit_clear(nodes_avail, node_idx);
+ 				if (cpu_cnt == 0) {
+ 					/*
+ 					 * Node not usable (memory insufficient
+ 					 * to allocate any CPUs, etc.)
+ 					 */
+-					bit_and_not(nodes_avail, node_tmp);
+-					FREE_NULL_BITMAP(node_tmp);
+ 					continue;
+ 				}
+
+-				bit_or(nodes_picked, node_tmp);
+-				bit_and_not(nodes_avail, node_tmp);
+-				FREE_NULL_BITMAP(node_tmp);
++				bit_set(nodes_picked, node_idx);
+ 				nodes_picked_cnt += 1;
+ 				if (step_spec->min_nodes)
+ 					step_spec->min_nodes = nodes_picked_cnt;
+@@ -1857,19 +1936,21 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		}
+ 	}
+
+-	job_resrcs_ptr->next_step_node_inx = bit_fls(nodes_picked) + 1;
+ 	FREE_NULL_BITMAP(nodes_avail);
+-	FREE_NULL_BITMAP(select_nodes_avail);
+ 	FREE_NULL_BITMAP(nodes_idle);
++	xfree(order_map);
+ 	xfree(usable_cpu_cnt);
+ 	return nodes_picked;
+
+ cleanup:
+ 	FREE_NULL_BITMAP(nodes_avail);
+-	FREE_NULL_BITMAP(select_nodes_avail);
+ 	FREE_NULL_BITMAP(nodes_idle);
+ 	FREE_NULL_BITMAP(nodes_picked);
++	xfree(order_map);
+ 	xfree(usable_cpu_cnt);
++
++	job_resrcs_ptr->next_step_node_inx = orig_next_step_node_inx;
++
+ 	if (*return_code == SLURM_SUCCESS) {
+ 		*return_code = ESLURM_REQUESTED_NODE_CONFIG_UNAVAILABLE;
+ 	} else if (*return_code == ESLURM_NODE_NOT_AVAIL) {
+@@ -1880,8 +1961,9 @@ cleanup:
+ 		nodes_picked = bit_copy(stepmgr_ops->up_node_bitmap);
+ 		bit_not(nodes_picked);
+ 		bit_and(nodes_picked, job_ptr->node_bitmap);
+-		for (i = 0; (node_ptr = next_node_bitmap(
+-				     job_resrcs_ptr->node_bitmap, &i));
++		for (int i = 0;
++		     (node_ptr = next_node_bitmap(job_resrcs_ptr->node_bitmap,
++						  &i));
+ 		     i++) {
+ 			if (!IS_NODE_NO_RESPOND(node_ptr)) {
+ 				*return_code = ESLURM_NODES_BUSY;
+@@ -1899,7 +1981,6 @@ cleanup:
+  * IN job_ptr - point to job
+  * IN bitmap - map of nodes to tally
+  * IN usable_cpu_cnt - count of usable CPUs based upon memory or gres specs
+- *		NULL if not available
+  * RET cpu count
+  */
+ static int _count_cpus(job_record_t *job_ptr, bitstr_t *bitmap,
+@@ -1908,29 +1989,20 @@ static int _count_cpus(job_record_t *job_ptr, bitstr_t *bitmap,
+ 	int i, sum = 0;
+ 	node_record_t *node_ptr;
+
+-	if (job_ptr->job_resrcs && job_ptr->job_resrcs->cpus &&
+-	    job_ptr->job_resrcs->node_bitmap) {
+-		int node_inx = -1;
+-		for (i = 0;
+-		     (node_ptr = next_node_bitmap(
+-			job_ptr->job_resrcs->node_bitmap, &i));
+-		     i++) {
+-			node_inx++;
+-			if (!bit_test(job_ptr->node_bitmap, node_ptr->index) ||
+-			    !bit_test(bitmap, node_ptr->index)) {
+-				/* absent from current job or step bitmap */
+-				continue;
+-			}
+-			if (usable_cpu_cnt)
+-				sum += usable_cpu_cnt[node_ptr->index];
+-			else
+-				sum += job_ptr->job_resrcs->cpus[node_inx];
+-		}
+-	} else {
+-		error("%pJ lacks cpus array", job_ptr);
+-		for (i = 0; (node_ptr = next_node_bitmap(bitmap, &i)); i++) {
+-			sum += node_ptr->config_ptr->cpus;
++	xassert(usable_cpu_cnt);
++	xassert(job_ptr->job_resrcs);
++	xassert(job_ptr->job_resrcs->node_bitmap);
++
++	for (i = 0;
++	     (node_ptr =
++		      next_node_bitmap(job_ptr->job_resrcs->node_bitmap, &i));
++	     i++) {
++		if (!bit_test(job_ptr->node_bitmap, node_ptr->index) ||
++		    !bit_test(bitmap, node_ptr->index)) {
++			/* absent from current job or step bitmap */
++			continue;
+ 		}
++		sum += usable_cpu_cnt[node_ptr->index];
+ 	}
+
+ 	return sum;
+@@ -3701,9 +3773,10 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 	slurm_step_layout_t *step_layout = NULL;
+ 	uint16_t cpus_per_node[node_count];
+ 	uint16_t cpus_per_task_array[node_count];
++	uint32_t *step_node_ranks = NULL;
+ 	job_record_t *job_ptr = step_ptr->job_ptr;
+ 	job_resources_t *job_resrcs_ptr = job_ptr->job_resrcs;
+-	slurm_step_layout_req_t step_layout_req;
++	slurm_step_layout_req_t step_layout_req = { 0 };
+ 	uint64_t gres_cpus;
+ 	int cpu_inx = -1, cpus_task_inx = -1;
+ 	int usable_cpus, usable_mem;
+@@ -3743,26 +3816,35 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 	/* build cpus-per-node arrays for the subset of nodes used by step */
+ 	gres_test_args.max_rem_nodes =
+ 		bit_set_count(step_ptr->step_node_bitmap);
++	if ((!step_ptr->pn_min_memory) && _is_mem_resv()) {
++		gres_test_args.test_mem = true;
++	}
++	if (step_ptr->flags & SSF_OVERLAP_FORCE)
++		gres_test_args.ignore_alloc = true;
++	else
++		gres_test_args.ignore_alloc = false;
++
++	if (job_resrcs_ptr->node_ranks)
++		step_node_ranks = xcalloc(node_count, sizeof(*step_node_ranks));
++
+ 	for (int i = 0; (node_ptr = next_node_bitmap(job_ptr->node_bitmap, &i));
+ 	     i++) {
+ 		uint16_t cpus, cpus_used;
+ 		int err_code = SLURM_SUCCESS;
+-		node_record_t *node_ptr;
+
+-		gres_test_args.test_mem = false;
+ 		gres_test_args.err_code = &err_code;
+-		gres_test_args.node_offset++;
+ 		if (!bit_test(step_ptr->step_node_bitmap, i))
+ 			continue;
+-		node_ptr = node_record_table_ptr[i];
+
+ 		if (step_ptr->start_protocol_ver > node_ptr->protocol_version)
+ 			step_ptr->start_protocol_ver =
+ 				node_ptr->protocol_version;
+
+ 		/* find out the position in the job */
+-		if (!bit_test(job_resrcs_ptr->node_bitmap, i))
++		if (!bit_test(job_resrcs_ptr->node_bitmap, i)) {
++			xfree(step_node_ranks);
+ 			return NULL;
++		}
+ 		pos = bit_set_count_range(job_resrcs_ptr->node_bitmap, 0, i);
+ 		if (pos >= job_resrcs_ptr->nhosts)
+ 			fatal("%s: node index bad", __func__);
+@@ -3845,20 +3927,16 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 				     job_resrcs_ptr->memory_used[pos];
+ 			usable_mem /= mem_use;
+ 			usable_cpus = MIN(usable_cpus, usable_mem);
+-		} else if ((!step_ptr->pn_min_memory) && _is_mem_resv()) {
+-			gres_test_args.test_mem = true;
+ 		}
+
+-		if (step_ptr->flags & SSF_OVERLAP_FORCE)
+-			gres_test_args.ignore_alloc = true;
+-		else
+-			gres_test_args.ignore_alloc = false;
++		gres_test_args.node_offset = pos;
+
+ 		gres_cpus = gres_stepmgr_step_test(&gres_test_args);
+ 		if (usable_cpus > gres_cpus)
+ 			usable_cpus = gres_cpus;
+ 		if (usable_cpus <= 0) {
+ 			error("%s: no usable CPUs", __func__);
++			xfree(step_node_ranks);
+ 			return NULL;
+ 		}
+ 		debug3("step_layout cpus = %d pos = %d", usable_cpus, pos);
+@@ -3871,6 +3949,9 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 			cpu_count_reps[cpu_inx] = 1;
+ 		} else
+ 			cpu_count_reps[cpu_inx]++;
++		if (job_resrcs_ptr->node_ranks)
++			step_node_ranks[set_nodes] =
++				job_resrcs_ptr->node_ranks[pos];
+ 		set_nodes++;
+ 		gres_test_args.first_step_node = false;
+ 		gres_test_args.max_rem_nodes--;
+@@ -3910,7 +3991,6 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 	/* } */
+
+ 	/* layout the tasks on the nodes */
+-	memset(&step_layout_req, 0, sizeof(slurm_step_layout_req_t));
+ 	step_layout_req.node_list = step_node_list;
+ 	step_layout_req.cpus_per_node = cpus_per_node;
+ 	step_layout_req.cpu_count_reps = cpu_count_reps;
+@@ -3920,6 +4000,7 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 	step_layout_req.num_tasks = num_tasks;
+ 	step_layout_req.task_dist = task_dist;
+ 	step_layout_req.plane_size = plane_size;
++	step_layout_req.node_ranks = step_node_ranks;
+
+ 	if ((step_layout = slurm_step_layout_create(&step_layout_req))) {
+ 		step_layout->start_protocol_ver = step_ptr->start_protocol_ver;
+@@ -3928,6 +4009,7 @@ extern slurm_step_layout_t *step_layout_create(step_record_t *step_ptr,
+ 			step_layout->alias_addrs = build_alias_addrs(job_ptr);
+ 	}
+
++	xfree(step_node_ranks);
+ 	return step_layout;
+ }
+
