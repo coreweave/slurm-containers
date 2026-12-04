@@ -32,6 +32,7 @@ licenses.
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0026-rebuild-priority-array-on-qos-change.patch](#0026-rebuild-priority-array-on-qos-changepatch)
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
+  - [0030-per-job-topology-rank.patch](#0030-per-job-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -257,3 +258,45 @@ connection and federation use-after-free races.
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [compare]: https://github.com/SchedMD/slurm/compare/5e080f0b3c6418c996a841bab0e12d4ba2d56195...3b7999f77e5fc464ec6d0ad479d2229597527a40
+
+### 0030-per-job-topology-rank.patch
+
+Slurm numbers a step's tasks in node table order, and dynamic nodes are in the table in the order
+they registered. `0003-revert-no-dynamic-sort` used to sort the table so tasks came out in node name
+order, and was removed because sorting the table under running jobs pairs their per node records
+with the wrong nodes.
+
+This patch orders tasks without moving nodes in the table. It is a backport of the per job topology
+rank from Slurm 26.05 (ticket 24525). When a job is allocated, the topology plugin gives each of its
+nodes a rank from its block (`topology/block`) or leaf switch (`topology/tree`). Step node selection
+and the block task distribution follow that rank, so a step's tasks are grouped by block or switch.
+
+It is 26 upstream commits, the 25 of the rank series and the follow-up fix `a88509469a` from Slurm
+26.05.6, each applied as upstream wrote it with two exceptions:
+
+- `Add node_ranks to job_resources` (`97512483f7`) leaves out the change to `pack_job_resources()`
+  and `unpack_job_resources()`, so the 25.05 job state and wire formats are unchanged.
+  `0032-derive-node-ranks` builds the ranks where upstream would have read them back, and this patch
+  must not be applied without it.
+- `Add topology_[g|p]_get_rank()` (`1488cac01b`) and `Add CR_NO_DIST_TOPO_BLOCK select param`
+  (`e1cd351e94`) leave out the parts for `topology/ring` and data_parser v0.0.45, which 25.05 does
+  not have. The second also defines `SELECT_NO_DIST_TOPO_BLOCK` as a macro, because 25.05 has
+  the `SelectTypeParameters` flags as `CR_*` macros and not as an enum. It is the same bit as
+  upstream's.
+
+Known limits, which are the same in Slurm 26.05:
+
+- Only the block task distribution follows the rank. `0033-cyclic-layout-topology-rank` adds the
+  cyclic distribution. Plane and arbitrary distributions follow node table order.
+- With ranks, the block task distribution does not pack nodes: `srun -m pack` and
+  `SelectTypeParameters=CR_PACK_NODES` have no effect on how many tasks each node gets.
+  `0034-block-layout-topology-rank` restores it.
+- `SLURM_JOB_NODELIST` and the batch host still follow node table order.
+
+The rank can be turned off with `CR_NO_DIST_TOPO_BLOCK` in `SelectTypeParameters`. Do not set it
+until every node runs a build with this patch, because other builds reject the value.
+
+The patch changes `libslurmfull`, the topology and `select/cons_tres` plugins and `slurm.h`, so every
+image has to be built with it.
+
+Remove this patch when upgrading to Slurm 26.05, which has the per job rank.
