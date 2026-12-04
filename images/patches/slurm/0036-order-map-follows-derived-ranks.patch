@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/common/job_resources.c b/src/common/job_resources.c
+index 001de6cc4d..c994f43e63 100644
+--- a/src/common/job_resources.c
++++ b/src/common/job_resources.c
+@@ -480,17 +480,19 @@ extern void job_resources_set_node_ranks(job_record_t *job_ptr)
+ 		return;
+
+ 	xfree(job_resrcs_ptr->node_ranks);
+-	if (!job_ptr->part_ptr || (job_resrcs_ptr->nhosts <= 1) ||
+-	    (slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK))
+-		return;
+-
+-	if (topology_g_get_rank(job_resrcs_ptr->node_bitmap,
+-				&job_resrcs_ptr->node_ranks, &cnt,
+-				job_ptr->part_ptr->topology_idx) ||
+-	    (job_resrcs_ptr->node_ranks && (cnt != job_resrcs_ptr->nhosts))) {
++	if (job_ptr->part_ptr && (job_resrcs_ptr->nhosts > 1) &&
++	    !(slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK) &&
++	    (topology_g_get_rank(job_resrcs_ptr->node_bitmap,
++				 &job_resrcs_ptr->node_ranks, &cnt,
++				 job_ptr->part_ptr->topology_idx) ||
++	     (job_resrcs_ptr->node_ranks &&
++	      (cnt != job_resrcs_ptr->nhosts)))) {
+ 		error("problem building node_ranks array for %pJ", job_ptr);
+ 		xfree(job_resrcs_ptr->node_ranks);
+ 	}
++
++	/* order_map is sorted by node_ranks, so it has to follow them */
++	build_job_resources_order_map(job_resrcs_ptr);
+ }
+
+ extern void free_job_resources(job_resources_t **job_resrcs_pptr)
+@@ -1400,6 +1402,7 @@ extern int job_resources_or(job_resources_t *job_resrcs1_ptr,
+ 	xfree(job_resrcs1_ptr->sockets_per_node);
+ 	job_resrcs1_ptr->sockets_per_node = job_resrcs_new->sockets_per_node;
+ 	xfree(job_resrcs_new);
++	build_job_resources_order_map(job_resrcs1_ptr);
+
+ 	return rc;
+ }
