@@ -1,0 +1,1028 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/common/job_resources.c b/src/common/job_resources.c
+index e8f2031f73..62f513afca 100644
+--- a/src/common/job_resources.c
++++ b/src/common/job_resources.c
+@@ -120,6 +120,9 @@ extern int build_job_resources(job_resources_t *job_resrcs)
+ 		job_resrcs->core_bitmap = bit_alloc(core_cnt);
+ 		job_resrcs->core_bitmap_used = bit_alloc(core_cnt);
+ 	}
++
++	build_job_resources_order_map(job_resrcs);
++
+ 	return SLURM_SUCCESS;
+ }
+
+@@ -176,6 +179,100 @@ extern int build_job_resources_cpu_array(job_resources_t *job_resrcs_ptr)
+ 	return cpu_count;
+ }
+
++extern void build_job_resources_order_map(job_resources_t *job_resrcs_ptr)
++{
++	node_rank_order_t *order_map;
++	int pos = 0;
++
++	xfree(job_resrcs_ptr->order_map);
++
++	if (!job_resrcs_ptr->nhosts || !job_resrcs_ptr->node_bitmap)
++		return;
++
++	order_map = xcalloc(job_resrcs_ptr->nhosts, sizeof(*order_map));
++	for (int i = 0; next_node_bitmap(job_resrcs_ptr->node_bitmap, &i);
++	     i++) {
++		order_map[pos].node_inx = i;
++		order_map[pos].job_pos = pos;
++		if (job_resrcs_ptr->node_ranks)
++			order_map[pos].node_rank =
++				job_resrcs_ptr->node_ranks[pos];
++		pos++;
++	}
++
++	/* Without node_ranks the map stays in node (bitmap) order. */
++	if (job_resrcs_ptr->node_ranks)
++		qsort(order_map, job_resrcs_ptr->nhosts, sizeof(*order_map),
++		      node_rank_order_cmp);
++
++	job_resrcs_ptr->order_map = order_map;
++}
++
++extern void build_job_resources_rank_cpu_array(job_resources_t *job_resrcs_ptr,
++					       node_rank_order_t *order_map,
++					       int order_cnt,
++					       uint16_t **cpus_per_node,
++					       uint32_t **cpu_count_reps,
++					       uint32_t *num_cpu_groups)
++{
++	uint32_t last_cpu_cnt = NO_VAL;
++	uint32_t cnt = 0;
++
++	*cpus_per_node = NULL;
++	*cpu_count_reps = NULL;
++	*num_cpu_groups = 0;
++
++	if (!job_resrcs_ptr->nhosts || !job_resrcs_ptr->cpus)
++		return;
++
++	*cpus_per_node = xcalloc(order_cnt, sizeof(uint16_t));
++	*cpu_count_reps = xcalloc(order_cnt, sizeof(uint32_t));
++
++	/*
++	 * RLE the per-node cpu counts in order_map (topology-rank) order. Use
++	 * the thread-adjusted count, matching build_job_resources_cpu_array().
++	 */
++	for (int k = 0; k < order_cnt; k++) {
++		int i = order_map[k].node_inx;
++		int job_pos = order_map[k].job_pos;
++		uint16_t node_cpu_cnt =
++			job_resources_get_node_cpu_cnt(job_resrcs_ptr, job_pos,
++						       i);
++
++		if (node_cpu_cnt != last_cpu_cnt) {
++			last_cpu_cnt = node_cpu_cnt;
++			(*cpus_per_node)[cnt] = last_cpu_cnt;
++			(*cpu_count_reps)[cnt] = 1;
++			cnt++;
++		} else {
++			(*cpu_count_reps)[cnt - 1]++;
++		}
++	}
++	*num_cpu_groups = cnt;
++}
++
++extern char *job_resources_node_list_by_rank(job_resources_t *job_resrcs_ptr,
++					     bitstr_t *node_bitmap)
++{
++	hostlist_t *hl = hostlist_create(NULL);
++	char *node_list;
++
++	/* order_map is only built for a job that holds nodes. */
++	xassert(!job_resrcs_ptr->nhosts || job_resrcs_ptr->order_map);
++
++	for (uint32_t k = 0; k < job_resrcs_ptr->nhosts; k++) {
++		int i = job_resrcs_ptr->order_map[k].node_inx;
++
++		if (bit_test(node_bitmap, i))
++			hostlist_push_host(hl, node_record_table_ptr[i]->name);
++	}
++
++	node_list = hostlist_ranged_string_xmalloc(hl);
++	hostlist_destroy(hl);
++
++	return node_list;
++}
++
+ /* Reset the node_bitmap in a job_resources data structure
+  * This is needed after a restart/reconfiguration since nodes can
+  * be added or removed from the system resulting in changing in
+@@ -190,6 +287,8 @@ extern int reset_node_bitmap(void *void_job_ptr)
+ 		return SLURM_SUCCESS;
+
+ 	FREE_NULL_BITMAP(job_resrcs_ptr->node_bitmap);
++	/* Bit positions may have shifted, order_map node_inx is stale. */
++	xfree(job_resrcs_ptr->order_map);
+
+ 	if (job_resrcs_ptr->nodes &&
+ 	    (node_name2bitmap(job_resrcs_ptr->nodes, false,
+@@ -207,6 +306,8 @@ extern int reset_node_bitmap(void *void_job_ptr)
+ 		      job_ptr, job_resrcs_ptr->nhosts, i);
+ 		return SLURM_ERROR;
+ 	}
++
++	build_job_resources_order_map(job_resrcs_ptr);
+ 	return SLURM_SUCCESS;
+ }
+
+@@ -331,6 +432,13 @@ extern job_resources_t *copy_job_resources(job_resources_t *job_resrcs_ptr)
+ 		memcpy(new_layout->node_ranks, job_resrcs_ptr->node_ranks,
+ 		       (sizeof(*new_layout->node_ranks) * new_layout->nhosts));
+ 	}
++
++	if (job_resrcs_ptr->order_map) {
++		new_layout->order_map = xcalloc(new_layout->nhosts,
++						sizeof(*new_layout->order_map));
++		memcpy(new_layout->order_map, job_resrcs_ptr->order_map,
++		       (sizeof(*new_layout->order_map) * new_layout->nhosts));
++	}
+ 	/* Copy sockets_per_node, cores_per_socket and core_sock_rep_count */
+ 	new_layout->sockets_per_node = xcalloc(new_layout->nhosts,
+ 					       sizeof(uint16_t));
+@@ -399,6 +507,7 @@ extern void free_job_resources(job_resources_t **job_resrcs_pptr)
+ 		FREE_NULL_BITMAP(job_resrcs_ptr->node_bitmap);
+ 		xfree(job_resrcs_ptr->node_ranks);
+ 		xfree(job_resrcs_ptr->nodes);
++		xfree(job_resrcs_ptr->order_map);
+ 		xfree(job_resrcs_ptr->sock_core_rep_count);
+ 		xfree(job_resrcs_ptr->sockets_per_node);
+ 		xfree(job_resrcs_ptr->tasks_per_node);
+@@ -1604,6 +1713,7 @@ extern int extract_job_resources_node(job_resources_t *job, uint32_t node_id)
+ 	xfree(job->nodes);
+ 	job->nodes = bitmap2node_name(job->node_bitmap);
+ 	job->ncpus = build_job_resources_cpu_array(job);
++	build_job_resources_order_map(job);
+
+ 	return SLURM_SUCCESS;
+ }
+diff --git a/src/common/job_resources.h b/src/common/job_resources.h
+index bec05d8587..af1cb3e4f8 100644
+--- a/src/common/job_resources.h
++++ b/src/common/job_resources.h
+@@ -42,6 +42,7 @@
+ #include <inttypes.h>
+
+ #include "src/common/bitstring.h"
++#include "src/common/node_conf.h"
+ #include "src/common/pack.h"
+ #include "src/slurmctld/slurmctld.h"
+
+@@ -122,6 +123,8 @@ struct job_resources {
+ 	uint32_t  node_req;
+ 	char	 *nodes;
+ 	uint32_t  ncpus;
++	/* Nodes in rank order, nhosts entries. Derived, not packed. */
++	node_rank_order_t *order_map;
+ 	uint32_t *sock_core_rep_count;
+ 	uint16_t *sockets_per_node;
+ 	uint16_t *tasks_per_node;
+@@ -170,6 +173,38 @@ extern int build_job_resources(job_resources_t *job_resrcs_ptr);
+  * Return total CPU count or -1 on error */
+ extern int build_job_resources_cpu_array(job_resources_t *job_resrcs_ptr);
+
++/*
++ * (Re)build order_map from node_bitmap and node_ranks: the job's nodes ordered
++ * by topology rank (ties broken by node index), or in node (bitmap) order when
++ * the job has no node_ranks. Must be called whenever node_bitmap changes.
++ */
++extern void build_job_resources_order_map(job_resources_t *job_resrcs_ptr);
++
++/*
++ * Build a run-length-encoded cpus-per-node array (as in the allocation
++ * response / batch launch) with nodes in the given order.
++ * IN order_map - the job's nodes in the order they are emitted in, normally
++ *	job_resrcs_ptr->order_map (topology-rank order)
++ * IN order_cnt - number of entries in order_map
++ * OUT cpus_per_node - compressed per-node cpu counts (caller xfrees)
++ * OUT cpu_count_reps - repetition count of each cpus_per_node entry (xfrees)
++ * OUT num_cpu_groups - number of entries in the two arrays
++ */
++extern void build_job_resources_rank_cpu_array(job_resources_t *job_resrcs_ptr,
++					       node_rank_order_t *order_map,
++					       int order_cnt,
++					       uint16_t **cpus_per_node,
++					       uint32_t **cpu_count_reps,
++					       uint32_t *num_cpu_groups);
++
++/*
++ * Return the names of the nodes set in node_bitmap, ordered by the job's
++ * order_map (topology rank). node_bitmap must be a subset of the job's nodes.
++ * Caller must xfree() the result.
++ */
++extern char *job_resources_node_list_by_rank(job_resources_t *job_resrcs_ptr,
++					     bitstr_t *node_bitmap);
++
+ /* Validate a job_resources data structure originally built using
+  * build_job_resources() is still valid based upon slurmctld state.
+  * NOTE: Reset the node_bitmap field before calling this function.
+diff --git a/src/common/node_conf.c b/src/common/node_conf.c
+index 2c9b012ff5..44dc6d5c5b 100644
+--- a/src/common/node_conf.c
++++ b/src/common/node_conf.c
+@@ -245,6 +245,22 @@ extern char *bitmap2node_name(bitstr_t *bitmap)
+ 	return bitmap2node_name_sortable(bitmap, 1);
+ }
+
++extern int node_rank_order_cmp(const void *x, const void *y)
++{
++	const node_rank_order_t *nx = x;
++	const node_rank_order_t *ny = y;
++
++	if (nx->node_rank > ny->node_rank)
++		return 1;
++	else if (nx->node_rank < ny->node_rank)
++		return -1;
++	if (nx->node_inx > ny->node_inx)
++		return 1;
++	else if (nx->node_inx < ny->node_inx)
++		return -1;
++	return 0;
++}
++
+ static int _check_callback(char *alias, char *hostname,
+ 			   char *address, char *bcast_address,
+ 			   uint16_t port, int state_val,
+diff --git a/src/common/node_conf.h b/src/common/node_conf.h
+index 2f8d0fce1a..afa5cde04e 100644
+--- a/src/common/node_conf.h
++++ b/src/common/node_conf.h
+@@ -85,6 +85,18 @@ typedef struct {
+ } config_record_t;
+ extern list_t *config_list;	/* list of config_record entries */
+
++/*
++ * Node ordering entry keyed by topology rank (see node_rank_order_cmp()).
++ * job_pos is the node's position in a job's resources (bitmap order); it is
++ * only meaningful for callers that build the order from job resources and is
++ * left zero otherwise.
++ */
++typedef struct {
++	int job_pos;
++	uint32_t node_inx;
++	uint32_t node_rank;
++} node_rank_order_t;
++
+ typedef struct node_record node_record_t;
+ struct node_record {
+ 	/*
+@@ -530,6 +542,12 @@ extern char *node_conf_nodestr_tokenize(char *s, char **save_ptr);
+  */
+ extern void node_conf_create_cluster_core_bitmap(bitstr_t **core_bitmap);
+
++/*
++ * node_rank_order_cmp - qsort comparator for node_rank_order_t, sorting by
++ *	node_rank then node_inx (both ascending).
++ */
++extern int node_rank_order_cmp(const void *x, const void *y);
++
+ /* used for stepmgr and omits sensitive fields */
+ extern void node_record_pack(void *in,
+ 			     uint16_t protocol_version,
+diff --git a/src/plugins/select/cons_tres/job_test.c b/src/plugins/select/cons_tres/job_test.c
+index ef2aa62518..e86ff75e13 100644
+--- a/src/plugins/select/cons_tres/job_test.c
++++ b/src/plugins/select/cons_tres/job_test.c
+@@ -1959,8 +1959,22 @@ alloc_job:
+ 					    sizeof(uint64_t));
+ 	job_res->whole_node       = job_ptr->details->whole_node;
+
++	if ((mode == SELECT_MODE_RUN_NOW) && (job_res->nhosts > 1) &&
++	    !(slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK)) {
++		uint32_t cnt = 0;
++		error_code =
++			topology_g_get_rank(job_res->node_bitmap,
++					    &(job_res->node_ranks), &cnt,
++					    job_ptr->part_ptr->topology_idx);
++		if (job_res->node_ranks && (cnt != job_res->nhosts))
++			error_code = SLURM_ERROR;
++		if (error_code)
++			error("problem building node_ranks array");
++	}
++
+ 	/* store the hardware data for the selected nodes */
+-	error_code = build_job_resources(job_res);
++	if (error_code == SLURM_SUCCESS)
++		error_code = build_job_resources(job_res);
+ 	if (error_code != SLURM_SUCCESS) {
+ 		xfree(tres_mc_ptr);
+ 		_free_avail_res_array(avail_res_array);
+@@ -2089,20 +2103,6 @@ alloc_job:
+ 	_free_avail_res_array(avail_res_array);
+ 	free_core_array(&avail_cores);
+
+-	if ((error_code == SLURM_SUCCESS) && (mode == SELECT_MODE_RUN_NOW) &&
+-	    (job_res->nhosts > 1) &&
+-	    !(slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK)) {
+-		uint32_t cnt = 0;
+-		error_code =
+-			topology_g_get_rank(job_res->node_bitmap,
+-					    &(job_res->node_ranks), &cnt,
+-					    job_ptr->part_ptr->topology_idx);
+-		if (job_res->node_ranks && (cnt != job_res->nhosts))
+-			error_code = SLURM_ERROR;
+-		if (error_code)
+-			error("problem building node_ranks array");
+-	}
+-
+ 	if (error_code != SLURM_SUCCESS) {
+ 		free_job_resources(&job_ptr->job_resrcs);
+ 		return error_code;
+diff --git a/src/plugins/select/cons_tres/select_cons_tres.c b/src/plugins/select/cons_tres/select_cons_tres.c
+index 259bd57705..6c4270346a 100644
+--- a/src/plugins/select/cons_tres/select_cons_tres.c
++++ b/src/plugins/select/cons_tres/select_cons_tres.c
+@@ -617,6 +617,7 @@ extern int select_p_job_expand(job_record_t *from_job_ptr,
+ 	from_job_ptr->nodes = xstrdup("");
+ 	xfree(from_job_resrcs_ptr->nodes);
+ 	from_job_resrcs_ptr->nodes = xstrdup("");
++	xfree(from_job_resrcs_ptr->order_map);
+
+ 	(void) job_res_add_job(to_job_ptr, JOB_RES_ACTION_NORMAL);
+
+diff --git a/src/plugins/select/linear/select_linear.c b/src/plugins/select/linear/select_linear.c
+index 848c5967ac..aafceb8fa3 100644
+--- a/src/plugins/select/linear/select_linear.c
++++ b/src/plugins/select/linear/select_linear.c
+@@ -1268,6 +1268,7 @@ static int _job_expand(job_record_t *from_job_ptr, job_record_t *to_job_ptr)
+ 	from_job_ptr->nodes = xstrdup("");
+ 	xfree(from_job_resrcs_ptr->nodes);
+ 	from_job_resrcs_ptr->nodes = xstrdup("");
++	xfree(from_job_resrcs_ptr->order_map);
+
+ 	_add_job_to_nodes(cr_ptr, to_job_ptr, "select_p_job_expand", 1);
+
+diff --git a/src/slurmctld/agent.c b/src/slurmctld/agent.c
+index 634572da20..6dd79f7af9 100644
+--- a/src/slurmctld/agent.c
++++ b/src/slurmctld/agent.c
+@@ -2348,6 +2348,12 @@ static int _batch_launch_defer(queued_request_t *queued_req_ptr)
+ 		}
+ 	}
+
++	if (pick_batch_host(job_ptr)) {
++		debug2("%s: %pJ still waiting for batch_host", __func__,
++		       job_ptr);
++		return 1;
++	}
++
+ 	if ((slurm_conf.prolog_flags & PROLOG_FLAG_DEFER_BATCH) &&
+ 	    (job_ptr->state_reason == WAIT_PROLOG)) {
+ 		if (job_ptr->node_bitmap_pr &&
+diff --git a/src/slurmctld/job_mgr.c b/src/slurmctld/job_mgr.c
+index 75709861a6..3e36ebb6c8 100644
+--- a/src/slurmctld/job_mgr.c
++++ b/src/slurmctld/job_mgr.c
+@@ -1694,7 +1694,6 @@ extern int job_mgr_load_job_state(buf_t *buffer,
+ 		job_set_req_tres(job_ptr, true);
+ 	assoc_mgr_unlock(&locks);
+
+-	build_node_details(job_ptr, false);	/* set node_addr */
+ 	gres_stepmgr_job_build_details(
+ 		job_ptr->gres_list_alloc, job_ptr->nodes,
+ 		&job_ptr->gres_detail_cnt,
+@@ -9228,6 +9227,7 @@ void job_time_limit(void)
+ 		else
+ 			prolog = 0;
+ 		if ((prolog == 0) && IS_JOB_CONFIGURING(job_ptr) &&
++		    !pick_batch_host(job_ptr) &&
+ 		    test_job_nodes_ready(job_ptr)) {
+ 			info("%s: Configuration for %pJ complete",
+ 			     __func__, job_ptr);
+diff --git a/src/slurmctld/job_scheduler.c b/src/slurmctld/job_scheduler.c
+index 37d8332415..e6f032cbdf 100644
+--- a/src/slurmctld/job_scheduler.c
++++ b/src/slurmctld/job_scheduler.c
+@@ -2327,6 +2327,7 @@ static batch_job_launch_msg_t *_build_launch_job_msg(job_record_t *job_ptr,
+ {
+ 	char *fail_why = NULL;
+ 	batch_job_launch_msg_t *launch_msg_ptr;
++	job_resources_t *resrcs = job_ptr->job_resrcs;
+
+ 	/* Initialization of data structures */
+ 	launch_msg_ptr = (batch_job_launch_msg_t *)
+@@ -2354,7 +2355,8 @@ static batch_job_launch_msg_t *_build_launch_job_msg(job_record_t *job_ptr,
+ 	launch_msg_ptr->cpu_freq_min = job_ptr->details->cpu_freq_min;
+ 	launch_msg_ptr->cpu_freq_max = job_ptr->details->cpu_freq_max;
+ 	launch_msg_ptr->cpu_freq_gov = job_ptr->details->cpu_freq_gov;
+-	launch_msg_ptr->nodes = xstrdup(job_ptr->nodes);
++	launch_msg_ptr->nodes =
++		job_resources_node_list_by_rank(resrcs, resrcs->node_bitmap);
+ 	launch_msg_ptr->overcommit = job_ptr->details->overcommit;
+ 	launch_msg_ptr->open_mode  = job_ptr->details->open_mode;
+ 	launch_msg_ptr->cpus_per_task = job_ptr->details->cpus_per_task;
+@@ -2395,7 +2397,7 @@ static batch_job_launch_msg_t *_build_launch_job_msg(job_record_t *job_ptr,
+
+ 	_split_env(launch_msg_ptr);
+
+-	if (job_ptr->bit_flags & STEPMGR_ENABLED) {
++	if ((job_ptr->bit_flags & STEPMGR_ENABLED) && job_ptr->batch_host) {
+ 		env_array_overwrite(&launch_msg_ptr->environment,
+ 				    "SLURM_STEPMGR", job_ptr->batch_host);
+ 		/* Update envc if env was added to */
+@@ -2404,17 +2406,12 @@ static batch_job_launch_msg_t *_build_launch_job_msg(job_record_t *job_ptr,
+ 	}
+
+ 	launch_msg_ptr->job_mem = job_ptr->details->pn_min_memory;
+-	launch_msg_ptr->num_cpu_groups = job_ptr->job_resrcs->cpu_array_cnt;
+-	launch_msg_ptr->cpus_per_node  = xmalloc(
+-		sizeof(uint16_t) * job_ptr->job_resrcs->cpu_array_cnt);
+-	memcpy(launch_msg_ptr->cpus_per_node,
+-	       job_ptr->job_resrcs->cpu_array_value,
+-	       (sizeof(uint16_t) * job_ptr->job_resrcs->cpu_array_cnt));
+-	launch_msg_ptr->cpu_count_reps  = xmalloc(
+-		sizeof(uint32_t) * job_ptr->job_resrcs->cpu_array_cnt);
+-	memcpy(launch_msg_ptr->cpu_count_reps,
+-	       job_ptr->job_resrcs->cpu_array_reps,
+-	       (sizeof(uint32_t) * job_ptr->job_resrcs->cpu_array_cnt));
++	/* topology-rank order, matching the node list set above */
++	build_job_resources_rank_cpu_array(resrcs, resrcs->order_map,
++					   resrcs->nhosts,
++					   &launch_msg_ptr->cpus_per_node,
++					   &launch_msg_ptr->cpu_count_reps,
++					   &launch_msg_ptr->num_cpu_groups);
+
+ 	launch_msg_ptr->account = xstrdup(job_ptr->account);
+ 	if (job_ptr->qos_ptr)
+@@ -4850,7 +4847,8 @@ extern void prolog_running_decr(job_record_t *job_ptr)
+ 	if (job_ptr->job_state & JOB_REQUEUE_FED)
+ 		return;
+
+-	if (IS_JOB_CONFIGURING(job_ptr) && test_job_nodes_ready(job_ptr)) {
++	if (IS_JOB_CONFIGURING(job_ptr) && !pick_batch_host(job_ptr) &&
++	    test_job_nodes_ready(job_ptr)) {
+ 		info("%s: Configuration for %pJ is complete",
+ 		     __func__, job_ptr);
+ 		job_config_fini(job_ptr);
+diff --git a/src/slurmctld/node_scheduler.c b/src/slurmctld/node_scheduler.c
+index 176997e7ea..fe700653ba 100644
+--- a/src/slurmctld/node_scheduler.c
++++ b/src/slurmctld/node_scheduler.c
+@@ -2998,7 +2998,7 @@ extern int select_nodes(job_node_select_t *job_node_select,
+
+ 	allocate_nodes(job_ptr);
+ 	job_array_start(job_ptr);
+-	build_node_details(job_ptr, true);
++	build_node_details(job_ptr);
+ 	rebuild_job_part_list(job_ptr);
+
+ 	if ((job_ptr->mail_type & MAIL_JOB_BEGIN) &&
+@@ -3036,7 +3036,8 @@ extern int select_nodes(job_node_select_t *job_node_select,
+ 		}
+ 	}
+ 	if (configuring || IS_JOB_POWER_UP_NODE(job_ptr) ||
+-	    !bit_super_set(job_ptr->node_bitmap, avail_node_bitmap)) {
++	    !bit_super_set(job_ptr->node_bitmap, avail_node_bitmap) ||
++	    pick_batch_host(job_ptr)) {
+ 		/* This handles nodes explicitly requesting node reboot */
+ 		job_state_set_flag(job_ptr, JOB_CONFIGURING);
+ 	}
+@@ -4289,11 +4290,10 @@ static int _nodes_in_sets(bitstr_t *req_bitmap,
+ }
+
+ /*
+- * build_node_details - sets addresses for allocated nodes
++ * build_node_details - sets node_cnt
+  * IN job_ptr - pointer to a job record
+- * IN new_alloc - set if new job allocation, cleared if state recovery
+  */
+-extern void build_node_details(job_record_t *job_ptr, bool new_alloc)
++extern void build_node_details(job_record_t *job_ptr)
+ {
+ 	hostlist_t *host_list = NULL;
+ 	node_record_t *node_ptr;
+@@ -4306,13 +4306,10 @@ extern void build_node_details(job_record_t *job_ptr, bool new_alloc)
+ 		return;
+ 	}
+
+-	/* Use hostlist here to ensure ordering of info matches that of srun */
+ 	if ((host_list = hostlist_create(job_ptr->nodes)) == NULL)
+ 		fatal("hostlist_create error for %s: %m", job_ptr->nodes);
+ 	job_ptr->total_nodes = job_ptr->node_cnt = hostlist_count(host_list);
+
+-	xfree(job_ptr->batch_host);
+-
+ 	while ((this_node_name = hostlist_shift(host_list))) {
+ 		if ((node_ptr = find_node_record(this_node_name))) {
+ 			node_inx++;
+@@ -4320,14 +4317,6 @@ extern void build_node_details(job_record_t *job_ptr, bool new_alloc)
+ 			error("Invalid node %s in %pJ",
+ 			      this_node_name, job_ptr);
+ 		}
+-		if (!job_ptr->batch_host && !job_ptr->batch_features) {
+-			/*
+-			 * Do not select until launch_job() as node features
+-			 * might be changed by node_features plugin between
+-			 * allocation time (now) and launch.
+-			 */
+-			job_ptr->batch_host = xstrdup(this_node_name);
+-		}
+ 		free(this_node_name);
+ 	}
+ 	hostlist_destroy(host_list);
+@@ -4337,6 +4326,39 @@ extern void build_node_details(job_record_t *job_ptr, bool new_alloc)
+ 	}
+ }
+
++/*
++ * Return the node index of the lowest topology-ranked node, restricted to
++ * cand_bitmap if given (else the whole allocation). When node_ranks is
++ * unavailable, fall back to the lowest-index candidate. Returns -1 if no
++ * candidate node is set.
++ */
++static int _pick_lowest_ranked_node(job_record_t *job_ptr,
++				    bitstr_t *cand_bitmap)
++{
++	uint32_t *node_ranks, best_rank = 0, rank_idx = 0;
++	int best_idx = -1;
++
++	/* No topology ranking: fall back to the lowest-index candidate */
++	if (!job_ptr->job_resrcs || !job_ptr->job_resrcs->node_ranks)
++		return cand_bitmap ? bit_ffs(cand_bitmap) : -1;
++
++	node_ranks = job_ptr->job_resrcs->node_ranks;
++
++	/* rank_idx tracks the node's position in node_bitmap (== node_ranks) */
++	for (int i = bit_ffs(job_ptr->node_bitmap); i >= 0;
++	     i = bit_ffs_from_bit(job_ptr->node_bitmap, i + 1), rank_idx++) {
++		if (cand_bitmap && !bit_test(cand_bitmap, i))
++			continue;
++		/* strict < keeps the lowest-index node on a rank tie */
++		if ((best_idx < 0) || (node_ranks[rank_idx] < best_rank)) {
++			best_idx = i;
++			best_rank = node_ranks[rank_idx];
++		}
++	}
++
++	return best_idx;
++}
++
+ /*
+  * Set "batch_host" for this job based upon it's "batch_features" and
+  * "node_bitmap". Selection is performed on a best-effort basis (i.e. if no
+@@ -4351,12 +4373,9 @@ extern void build_node_details(job_record_t *job_ptr, bool new_alloc)
+  */
+ extern int pick_batch_host(job_record_t *job_ptr)
+ {
+-	int i, i_first;
++	int idx, host_inx;
+ 	node_record_t *node_ptr;
+-	char *tmp, *tok, sep, last_sep = '&';
+-	node_feature_t *feature_ptr;
+-	list_itr_t *feature_iter;
+-	bitstr_t *feature_bitmap;
++	bitstr_t *feature_bitmap = NULL;
+
+ 	if (job_ptr->batch_host)
+ 		return SLURM_SUCCESS;
+@@ -4366,60 +4385,68 @@ extern int pick_batch_host(job_record_t *job_ptr)
+ 		return SLURM_ERROR;
+ 	}
+
+-	i_first = bit_ffs(job_ptr->node_bitmap);
+-	if (i_first < 0) {
++	host_inx = bit_ffs(job_ptr->node_bitmap);
++	if (host_inx < 0) {
+ 		error("%s: %pJ allocated no nodes", __func__, job_ptr);
+ 		return SLURM_ERROR;
+ 	}
+-	if (!job_ptr->batch_features) {
+-		/* Run batch script on first node of job allocation */
+-		node_ptr = node_record_table_ptr[i_first];
++
++	/* only a single node in allocation, skip other selection logic */
++	if (job_ptr->job_resrcs && (job_ptr->job_resrcs->nhosts == 1)) {
++		node_ptr = node_record_table_ptr[host_inx];
+ 		job_ptr->batch_host = xstrdup(node_ptr->name);
+ 		return SLURM_SUCCESS;
+ 	}
+
+-	feature_bitmap = bit_copy(job_ptr->node_bitmap);
+-	tmp = xstrdup(job_ptr->batch_features);
+-	tok = tmp;
+-	for (i = 0; ; i++) {
+-		if (tmp[i] == '&')
+-			sep = '&';
+-		else if (tmp[i] == '|')
+-			sep = '|';
+-		else if (tmp[i] == '\0')
+-			sep = '\0';
+-		else
+-			continue;
+-		tmp[i] = '\0';
+-
+-		feature_iter = list_iterator_create(active_feature_list);
+-		while ((feature_ptr = list_next(feature_iter))) {
+-			if (xstrcmp(feature_ptr->name, tok))
++	if (job_ptr->batch_features) {
++		char *tmp, *tok, sep, last_sep = '&';
++		node_feature_t *feature_ptr;
++
++		feature_bitmap = bit_copy(job_ptr->node_bitmap);
++		tmp = xstrdup(job_ptr->batch_features);
++		tok = tmp;
++		for (int pos = 0;; pos++) {
++			if (tmp[pos] == '&')
++				sep = '&';
++			else if (tmp[pos] == '|')
++				sep = '|';
++			else if (tmp[pos] == '\0')
++				sep = '\0';
++			else
+ 				continue;
+-			if (last_sep == '&') {
++			tmp[pos] = '\0';
++
++			feature_ptr =
++				list_find_first_ro(active_feature_list,
++						   list_find_feature, tok);
++			if (!feature_ptr) { /* No match */
++				bit_clear_all(feature_bitmap);
++			} else if (last_sep == '&') {
+ 				bit_and(feature_bitmap,
+ 					feature_ptr->node_bitmap);
+ 			} else {
+ 				bit_or(feature_bitmap,
+ 				       feature_ptr->node_bitmap);
+ 			}
+-			break;
++			if (sep == '\0')
++				break;
++			tok = tmp + pos + 1;
++			last_sep = sep;
+ 		}
+-		list_iterator_destroy(feature_iter);
+-		if (!feature_ptr)	/* No match */
+-			bit_clear_all(feature_bitmap);
+-		if (sep == '\0')
+-			break;
+-		tok = tmp + i + 1;
+-		last_sep = sep;
++		xfree(tmp);
++		bit_and(feature_bitmap, job_ptr->node_bitmap);
+ 	}
+-	xfree(tmp);
+
+-	bit_and(feature_bitmap, job_ptr->node_bitmap);
+-	if ((i = bit_ffs(feature_bitmap)) >= 0)
+-		node_ptr = node_record_table_ptr[i];
+-	else
+-		node_ptr = node_record_table_ptr[i_first];
++	/* Prefer a feature-satisfying node (or any node if no batch_features) */
++	if ((idx = _pick_lowest_ranked_node(job_ptr, feature_bitmap)) >= 0) {
++		host_inx = idx;
++	} else if (feature_bitmap &&
++		   ((idx = _pick_lowest_ranked_node(job_ptr, NULL)) >= 0)) {
++		/* No node satisfies the features; fall back to lowest ranked */
++		host_inx = idx;
++	}
++
++	node_ptr = node_record_table_ptr[host_inx];
+ 	job_ptr->batch_host = xstrdup(node_ptr->name);
+ 	FREE_NULL_BITMAP(feature_bitmap);
+
+diff --git a/src/slurmctld/node_scheduler.h b/src/slurmctld/node_scheduler.h
+index 1cdcec1de2..d380c49009 100644
+--- a/src/slurmctld/node_scheduler.h
++++ b/src/slurmctld/node_scheduler.h
+@@ -75,11 +75,10 @@ extern void build_active_feature_bitmap(job_record_t *job_ptr,
+ extern bitstr_t *build_active_feature_bitmap2(char *reboot_features);
+
+ /*
+- * build_node_details - sets addresses for allocated nodes
++ * build_node_details - sets node_cnt
+  * IN job_ptr - pointer to a job record
+- * IN new_alloc - set if new job allocation, cleared if state recovery
+  */
+-extern void build_node_details(job_record_t *job_ptr, bool new_alloc);
++extern void build_node_details(job_record_t *job_ptr);
+
+ /*
+  * deallocate_nodes - for a given job, deallocate its nodes and make
+diff --git a/src/slurmctld/proc_req.c b/src/slurmctld/proc_req.c
+index 8901a378b3..c2bbbc2a3e 100644
+--- a/src/slurmctld/proc_req.c
++++ b/src/slurmctld/proc_req.c
+@@ -759,28 +759,33 @@ extern resource_allocation_response_msg_t *build_alloc_msg(
+ 	resource_allocation_response_msg_t *alloc_msg =
+ 		xmalloc(sizeof(resource_allocation_response_msg_t));
+
+-	/* send job_ID and node_name_ptr */
++	/*
++	 * Emit the node list and per-node cpu counts in topology-rank order so
++	 * SLURM_JOB_NODELIST/SLURM_JOB_CPUS_PER_NODE match task placement.
++	 */
+ 	if (job_ptr->job_resrcs && job_ptr->job_resrcs->cpu_array_cnt) {
+-		alloc_msg->num_cpu_groups = job_ptr->job_resrcs->cpu_array_cnt;
+-		alloc_msg->cpu_count_reps = xmalloc(sizeof(uint32_t) *
+-						    job_ptr->job_resrcs->
+-						    cpu_array_cnt);
+-		memcpy(alloc_msg->cpu_count_reps,
+-		       job_ptr->job_resrcs->cpu_array_reps,
+-		       (sizeof(uint32_t) * job_ptr->job_resrcs->cpu_array_cnt));
+-		alloc_msg->cpus_per_node  = xmalloc(sizeof(uint16_t) *
+-						    job_ptr->job_resrcs->
+-						    cpu_array_cnt);
+-		memcpy(alloc_msg->cpus_per_node,
+-		       job_ptr->job_resrcs->cpu_array_value,
+-		       (sizeof(uint16_t) * job_ptr->job_resrcs->cpu_array_cnt));
++		job_resources_t *resrcs = job_ptr->job_resrcs;
++
++		build_job_resources_rank_cpu_array(resrcs, resrcs->order_map,
++						   resrcs->nhosts,
++						   &alloc_msg->cpus_per_node,
++						   &alloc_msg->cpu_count_reps,
++						   &alloc_msg->num_cpu_groups);
+ 	}
+
+ 	alloc_msg->error_code     = error_code;
+ 	alloc_msg->job_submit_user_msg = xstrdup(job_submit_user_msg);
+ 	alloc_msg->job_id         = job_ptr->job_id;
+ 	alloc_msg->node_cnt       = job_ptr->node_cnt;
+-	alloc_msg->node_list      = xstrdup(job_ptr->nodes);
++	if (job_ptr->job_resrcs) {
++		job_resources_t *resrcs = job_ptr->job_resrcs;
++
++		alloc_msg->node_list =
++			job_resources_node_list_by_rank(resrcs,
++							resrcs->node_bitmap);
++	} else {
++		alloc_msg->node_list = xstrdup(job_ptr->nodes);
++	}
+ 	if (job_ptr->part_ptr)
+ 		alloc_msg->partition = xstrdup(job_ptr->part_ptr->name);
+ 	else
+@@ -814,7 +819,15 @@ extern resource_allocation_response_msg_t *build_alloc_msg(
+ 					xstrdup(job_ptr->details->env_sup[i]);
+ 			}
+ 		}
+-		if (job_ptr->bit_flags & STEPMGR_ENABLED) {
++		/*
++		 * Only advertise the stepmgr once batch_host is known. For a
++		 * powered-down cloud node batch_host is still NULL here, and
++		 * setting SLURM_STEPMGR to a NULL value stringifies to the
++		 * literal "(null)" - leave it unset so step creation is routed
++		 * through the controller (which reroutes once the node is up).
++		 */
++		if ((job_ptr->bit_flags & STEPMGR_ENABLED) &&
++		    job_ptr->batch_host) {
+ 			env_array_overwrite(&alloc_msg->environment,
+ 					    "SLURM_STEPMGR",
+ 					    job_ptr->batch_host);
+diff --git a/src/slurmctld/read_config.c b/src/slurmctld/read_config.c
+index 08a92bf3e1..ce7189a926 100644
+--- a/src/slurmctld/read_config.c
++++ b/src/slurmctld/read_config.c
+@@ -1399,7 +1399,7 @@ void _sync_jobs_to_conf(void)
+
+ 		_sync_steps_to_conf(job_ptr);
+
+-		build_node_details(job_ptr, false); /* set node_addr */
++		build_node_details(job_ptr);
+
+ 		if (job_fail) {
+ 			bool was_running = false;
+diff --git a/src/slurmd/slurmd/req.c b/src/slurmd/slurmd/req.c
+index 0585c3b2ac..6519b24b62 100644
+--- a/src/slurmd/slurmd/req.c
++++ b/src/slurmd/slurmd/req.c
+@@ -1771,23 +1771,37 @@ _rpc_launch_tasks(slurm_msg_t *msg)
+ 		int rc;
+ 		job_env_t job_env;
+ 		list_t *job_gres_list, *gres_prep_env_list;
++		slurm_cred_arg_t *arg;
++		char *job_nodes;
++		int job_node_id;
+
+ 		cred_insert_jobid(req->step_id.job_id);
+ 		_add_job_running_prolog(req->step_id.job_id);
+ 		slurm_mutex_unlock(&prolog_mutex);
+
++		/*
++		 * The job's per-node GRES and CPU counts are keyed by
++		 * job_hostlist order, which may differ from complete_nodelist
++		 * (step/rank) order. Give the prolog that list so its per-node
++		 * values line up with it.
++		 */
++		arg = slurm_cred_get_args(req->cred);
++		job_nodes = xstrdup(arg->job_hostlist);
++		slurm_cred_unlock_args(req->cred);
++		job_node_id = nodelist_find(job_nodes, conf->node_name);
++
+ 		memset(&job_env, 0, sizeof(job_env));
+ 		job_gres_list = slurm_cred_get(req->cred,
+ 					       CRED_DATA_JOB_GRES_LIST);
+ 		gres_prep_env_list = gres_g_prep_build_env(
+ 			job_gres_list, req->complete_nodelist);
+-		gres_g_prep_set_env(&job_env.gres_job_env,
+-				    gres_prep_env_list, node_id);
++		gres_g_prep_set_env(&job_env.gres_job_env, gres_prep_env_list,
++				    job_node_id);
+ 		FREE_NULL_LIST(gres_prep_env_list);
+
+ 		job_env.jobid = req->step_id.job_id;
+ 		job_env.step_id = req->step_id.step_id;
+-		job_env.node_list = req->complete_nodelist;
++		job_env.node_list = job_nodes;
+ 		job_env.het_job_id = req->het_job_id;
+ 		job_env.spank_job_env = req->spank_job_env;
+ 		job_env.spank_job_env_size = req->spank_job_env_size;
+@@ -1797,6 +1811,7 @@ _rpc_launch_tasks(slurm_msg_t *msg)
+ 		rc = run_prolog(&job_env, req->cred);
+ 		_remove_job_running_prolog(job_env.jobid);
+ 		_free_job_env(&job_env);
++		xfree(job_nodes);
+ 		if (rc) {
+ 			int term_sig = 0, exit_status = 0;
+ 			if (WIFSIGNALED(rc))
+@@ -2656,23 +2671,35 @@ static void _rpc_batch_job(slurm_msg_t *msg)
+ 	if (first_job_run) {
+ 		job_env_t job_env;
+ 		list_t *job_gres_list, *gres_prep_env_list;
++		char *job_nodes;
+
+ 		cred_insert_jobid(req->job_id);
+ 		_add_job_running_prolog(req->job_id);
+ 		slurm_mutex_unlock(&prolog_mutex);
+
+-		node_id = nodelist_find(req->nodes, conf->node_name);
++		/*
++		 * The job's per-node GRES and CPU counts are keyed by
++		 * job_hostlist order, which may differ from req->nodes (rank)
++		 * order. Give the prolog that list so its per-node values line
++		 * up with it.
++		 */
++		cred_arg = slurm_cred_get_args(req->cred);
++		job_nodes = xstrdup(cred_arg->job_hostlist);
++		slurm_cred_unlock_args(req->cred);
++		node_id = nodelist_find(job_nodes, conf->node_name);
++
+ 		memset(&job_env, 0, sizeof(job_env));
+ 		job_gres_list = slurm_cred_get(req->cred,
+ 					       CRED_DATA_JOB_GRES_LIST);
+-		gres_prep_env_list = gres_g_prep_build_env(job_gres_list,
+-							   req->nodes);
++		gres_prep_env_list =
++			gres_g_prep_build_env(job_gres_list,
++					      cred_arg->job_hostlist);
+ 		gres_g_prep_set_env(&job_env.gres_job_env,
+ 				    gres_prep_env_list, node_id);
+ 		FREE_NULL_LIST(gres_prep_env_list);
+ 		job_env.jobid = req->job_id;
+ 		job_env.step_id = SLURM_BATCH_SCRIPT;
+-		job_env.node_list = req->nodes;
++		job_env.node_list = job_nodes;
+ 		job_env.het_job_id = req->het_job_id;
+ 		job_env.partition = req->partition;
+ 		job_env.spank_job_env = req->spank_job_env;
+@@ -2687,6 +2714,7 @@ static void _rpc_batch_job(slurm_msg_t *msg)
+ 		rc = run_prolog(&job_env, req->cred);
+ 		_remove_job_running_prolog(job_env.jobid);
+ 		_free_job_env(&job_env);
++		xfree(job_nodes);
+ 		if (rc) {
+ 			int term_sig = 0, exit_status = 0;
+ 			if (WIFSIGNALED(rc))
+diff --git a/src/stepmgr/stepmgr.c b/src/stepmgr/stepmgr.c
+index d30b47b970..b640a90b7c 100644
+--- a/src/stepmgr/stepmgr.c
++++ b/src/stepmgr/stepmgr.c
+@@ -58,6 +58,7 @@
+ #include "src/common/assoc_mgr.h"
+ #include "src/common/bitstring.h"
+ #include "src/common/forward.h"
++#include "src/common/node_conf.h"
+ #include "src/common/node_features.h"
+ #include "src/common/port_mgr.h"
+ #include "src/common/slurm_protocol_pack.h"
+@@ -97,11 +98,6 @@ typedef struct {
+ 	list_t *node_gres_list;
+ } foreach_gres_filter_t;
+
+-typedef struct {
+-	uint32_t node_inx;
+-	uint32_t node_rank;
+-} node_rank_order_t;
+-
+ static void _build_pending_step(job_record_t *job_ptr,
+ 				job_step_create_request_msg_t *step_specs);
+ static int _step_partial_comp(step_record_t *step_ptr,
+@@ -792,22 +788,6 @@ static int _next_node_inx(int *cur_pos, int *check_cnt, int node_cnt,
+ 	return SLURM_ERROR;
+ }
+
+-static int _cmp_node_rank(const void *x, const void *y)
+-{
+-	const node_rank_order_t *nx = x;
+-	const node_rank_order_t *ny = y;
+-
+-	if (nx->node_rank > ny->node_rank)
+-		return 1;
+-	else if (nx->node_rank < ny->node_rank)
+-		return -1;
+-	if (nx->node_inx > ny->node_inx)
+-		return 1;
+-	else if (nx->node_inx < ny->node_inx)
+-		return -1;
+-	return 0;
+-}
+-
+ /*
+  * Advance past the current topology unit in order_map, returning the index of
+  * the first entry whose node_rank differs from order_map[pos].
+@@ -1506,7 +1486,7 @@ static bitstr_t *_pick_step_nodes(job_record_t *job_ptr,
+ 		}
+ 		if (job_resrcs_ptr->node_ranks)
+ 			qsort(order_map, order_cnt, sizeof(*order_map),
+-			      _cmp_node_rank);
++			      node_rank_order_cmp);
+ 	}
+
+ 	/*
+@@ -5496,57 +5476,36 @@ extern resource_allocation_response_msg_t *build_job_info_resp(
+ 	job_record_t *job_ptr)
+ {
+ 	resource_allocation_response_msg_t *job_info_resp_msg;
+-	int i, j;
++	int i;
+
+ 	job_info_resp_msg = xmalloc(sizeof(resource_allocation_response_msg_t));
+
++	/*
++	 * Emit the node list and per-node cpu counts in topology-rank order so
++	 * SLURM_JOB_NODELIST/SLURM_JOB_CPUS_PER_NODE match task placement.
++	 */
++	if (job_ptr->job_resrcs) {
++		job_resources_t *resrcs = job_ptr->job_resrcs;
+
+-	if (!job_ptr->job_resrcs) {
+-		;
+-	} else if (bit_equal(job_ptr->node_bitmap,
+-			     job_ptr->job_resrcs->node_bitmap)) {
+-		job_info_resp_msg->num_cpu_groups =
+-			job_ptr->job_resrcs->cpu_array_cnt;
+-		job_info_resp_msg->cpu_count_reps =
+-			xcalloc(job_ptr->job_resrcs->cpu_array_cnt,
+-				sizeof(uint32_t));
+-		memcpy(job_info_resp_msg->cpu_count_reps,
+-		       job_ptr->job_resrcs->cpu_array_reps,
+-		       (sizeof(uint32_t) * job_ptr->job_resrcs->cpu_array_cnt));
+-		job_info_resp_msg->cpus_per_node  =
+-			xcalloc(job_ptr->job_resrcs->cpu_array_cnt,
+-				sizeof(uint16_t));
+-		memcpy(job_info_resp_msg->cpus_per_node,
+-		       job_ptr->job_resrcs->cpu_array_value,
+-		       (sizeof(uint16_t) * job_ptr->job_resrcs->cpu_array_cnt));
+-	} else {
+-		/* Job has changed size, rebuild CPU count info */
+-		job_info_resp_msg->num_cpu_groups = job_ptr->node_cnt;
+-		job_info_resp_msg->cpu_count_reps = xcalloc(job_ptr->node_cnt,
+-							    sizeof(uint32_t));
+-		job_info_resp_msg->cpus_per_node = xcalloc(job_ptr->node_cnt,
+-							   sizeof(uint32_t));
+-		for (i = 0, j = -1; i < job_ptr->job_resrcs->nhosts; i++) {
+-			if (job_ptr->job_resrcs->cpus[i] == 0)
+-				continue;
+-			if ((j == -1) ||
+-			    (job_info_resp_msg->cpus_per_node[j] !=
+-			     job_ptr->job_resrcs->cpus[i])) {
+-				j++;
+-				job_info_resp_msg->cpus_per_node[j] =
+-					job_ptr->job_resrcs->cpus[i];
+-				job_info_resp_msg->cpu_count_reps[j] = 1;
+-			} else {
+-				job_info_resp_msg->cpu_count_reps[j]++;
+-			}
+-		}
+-		job_info_resp_msg->num_cpu_groups = j + 1;
++		build_job_resources_rank_cpu_array(
++			resrcs, resrcs->order_map, resrcs->nhosts,
++			&job_info_resp_msg->cpus_per_node,
++			&job_info_resp_msg->cpu_count_reps,
++			&job_info_resp_msg->num_cpu_groups);
+ 	}
+ 	job_info_resp_msg->account        = xstrdup(job_ptr->account);
+ 	job_info_resp_msg->batch_host = xstrdup(job_ptr->batch_host);
+ 	job_info_resp_msg->job_id         = job_ptr->job_id;
+ 	job_info_resp_msg->node_cnt       = job_ptr->node_cnt;
+-	job_info_resp_msg->node_list      = xstrdup(job_ptr->nodes);
++	if (job_ptr->job_resrcs) {
++		job_resources_t *resrcs = job_ptr->job_resrcs;
++
++		job_info_resp_msg->node_list =
++			job_resources_node_list_by_rank(resrcs,
++							resrcs->node_bitmap);
++	} else {
++		job_info_resp_msg->node_list = xstrdup(job_ptr->nodes);
++	}
+ 	if (job_ptr->part_ptr)
+ 		job_info_resp_msg->partition = xstrdup(job_ptr->part_ptr->name);
+ 	else

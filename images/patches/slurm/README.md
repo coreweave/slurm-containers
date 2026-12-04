@@ -37,6 +37,8 @@ licenses.
   - [0032-derive-node-ranks.patch](#0032-derive-node-rankspatch)
   - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
   - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
+  - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
+  - [0036-order-map-follows-derived-ranks.patch](#0036-order-map-follows-derived-rankspatch)
 
 ### 0001-max-server-threads
 
@@ -376,3 +378,48 @@ layouts use.
 This is not an upstream change, and Slurm 26.05 has the same loss of pack nodes. Slurm 26.11
 lays out block steps with the original function again, after ordering each step's nodes, so the
 patch can be removed when the image moves to 26.11.
+
+### 0035-node-list-topology-rank.patch
+
+With `0030-per-job-topology-rank` a step's tasks are numbered in topology rank order, but the job's
+node list and its batch host still follow the node table. A script that takes the first host of
+`SLURM_JOB_NODELIST` as its head node, or assumes the batch script runs where task 0 does, can then
+pick a different node from the one task 0 runs on.
+
+This patch gives the job's node list and CPU counts to the batch script, `salloc` and `srun` in
+rank order (`SLURM_JOB_NODELIST`, `SLURM_NODELIST`, `SLURM_JOB_CPUS_PER_NODE`,
+`SLURM_TASKS_PER_NODE`), and picks the lowest ranked node as the batch host. The first listed host,
+the batch host and the node of task 0 are then the same node. Output from `scontrol`, `squeue` and
+`sacct` is unchanged, and so are the saved state and the RPC formats.
+
+It is a backport of 23 upstream commits, in this order:
+
+- From Slurm 26.11, the part of the topology distribution work that orders what a job is told
+  about its nodes: `c10a16caa1`, `a95a4a9492`, `4a622c17df`, `2a05495baf`, `42e6a7f969`,
+  `5e55792907`, `8c7c00b795`, `843cb9fb76`, `a26169d97c`, `d20bcba679`, `8dc5f10e0c`, `37e6f23ef2`,
+  `13d4c9fb7c`, `c1cae14dd9`.
+- From Slurm 26.05, the commits that stop the batch host being worked out again when job state is
+  loaded: `bcd6a5d581`, `384bf01ebf`, `b912d789ef`, `c35015c1a1`, `d29b8e9968`.
+- From Slurm 26.11, the batch host choice: `1313c89f4a`, `4509468dcd`, `9d38e8e130`, `6baf143dda`.
+
+One is modified: `4a622c17df` moves the code that builds a job's ranks, and here the moved code
+keeps the condition from `0032-derive-node-ranks` that only builds them for a job being started.
+
+One change is in `slurmd`: the GRES environment of a prolog run from the batch launch. It is only
+reached when `PrologFlags` has no `Alloc`.
+
+It needs `0036-order-map-follows-derived-ranks` and `0028-refresh-batch-job-from-batch-host`.
+Remove this patch when upgrading to Slurm 26.11. On Slurm 26.05 the five 26.05 commits are not
+needed.
+
+### 0036-order-map-follows-derived-ranks.patch
+
+`0035-node-list-topology-rank` keeps each job's nodes sorted by rank in an order map, which
+upstream builds when the job's node bitmap is set. With `0032-derive-node-ranks` the ranks are
+built later than that at a `slurmctld` restart or reconfigure, so the map is built without them and
+the node lists a running job is given fall back to node table order after a restart.
+
+This patch rebuilds the order map whenever the ranks are derived or dropped, and after
+`job_resources_or()` changes the node set.
+
+This is not an upstream change. Remove it with `0032-derive-node-ranks`.
