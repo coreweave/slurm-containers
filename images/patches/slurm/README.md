@@ -33,6 +33,7 @@ licenses.
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
   - [0032-derive-node-ranks.patch](#0032-derive-node-rankspatch)
   - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
+  - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -276,6 +277,7 @@ Known limits, which are the same in Slurm 26.05:
   cyclic distribution. Plane and arbitrary distributions follow node table order.
 - With ranks, the block task distribution does not pack nodes: `srun -m pack` and
   `SelectTypeParameters=CR_PACK_NODES` have no effect on how many tasks each node gets.
+  `0034-block-layout-topology-rank` restores it.
 - `SLURM_JOB_NODELIST` and the batch host still follow node table order.
 
 The rank can be turned off with `CR_NO_DIST_TOPO_BLOCK` in `SelectTypeParameters`. Do not set it
@@ -341,3 +343,19 @@ unchanged. Plane and arbitrary distributions are not changed.
 
 This is not an upstream change. Slurm 26.11 gives the same task placement by ordering each step's
 nodes before any layout runs, so the patch can be removed when the image moves to 26.11.
+
+### 0034-block-layout-topology-rank.patch
+
+`0030-per-job-topology-rank` lays out a block distributed step with a function of its own whenever
+the job has ranks. That function spreads tasks evenly over the nodes and has no pack nodes branch,
+so `srun -m pack` and `SelectTypeParameters=CR_PACK_NODES` stop changing how many tasks each node
+gets, while step node selection still honours them.
+
+This patch has the block layout that 25.11 already has walk the nodes in rank order, for both the
+packed and the spread task counts, and removes the function the backport added. Without ranks the
+layout is unchanged. It needs `0033-cyclic-layout-topology-rank`, which adds the node ordering both
+layouts use.
+
+This is not an upstream change, and Slurm 26.05 has the same loss of pack nodes. Slurm 26.11
+lays out block steps with the original function again, after ordering each step's nodes, so the
+patch can be removed when the image moves to 26.11.
