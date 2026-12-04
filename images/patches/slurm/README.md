@@ -30,6 +30,7 @@ licenses.
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0030-per-job-topology-rank.patch](#0030-per-job-topology-rankpatch)
+  - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
 
 ### 0001-max-server-threads
 
@@ -282,3 +283,20 @@ The patch changes `libslurmfull`, the topology and `select/cons_tres` plugins an
 image has to be built with it.
 
 Remove this patch when upgrading to Slurm 26.05, which has the per job rank.
+
+### 0031-topology-rank-name-order.patch
+
+With `0030-per-job-topology-rank` the nodes inside a block or leaf switch keep their node table
+order. This patch orders them by name, so tasks are grouped by block or switch and ordered by node
+name inside each one.
+
+It is a backport of three commits from Slurm 26.11 (`695f6178b8`, `5d17f22c37`, `983186805d`). The
+first is modified: upstream moves the name ordering out of a `topology/flat` option that 25.11 does
+not have, so here it adds the shared helper and has `topology/flat` order tasks by name when
+`TopologyParam` contains `AlphaStepRank`. Upstream configures that in `topology.yaml`
+(`alpha_step_rank: true` on the flat entry), in a form that Slurm 25.11 daemons cannot parse.
+
+Without `AlphaStepRank`, `topology/flat` keeps node table order.
+
+Remove this patch when upgrading to Slurm 26.11. On Slurm 26.05 the two unmodified commits are
+still needed, and `topology/flat` uses the upstream `topology.yaml` option.
