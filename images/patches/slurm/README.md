@@ -24,6 +24,7 @@ licenses.
   - [0020-empty-topology](#0020-empty-topology)
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
+  - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
   - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
   - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
@@ -166,6 +167,23 @@ greater than the RealMemory value, which is the Pod memory request/limit.
 
 Fix: Preserve the existing calculation when physical memory is greater
 than the detected limit, and otherwise clamp MemSpecLimit to 0.
+
+### 0028-refresh-batch-job-from-batch-host.patch
+
+`slurmctld` ends a batch job as missing, with `not found BatchStartTime after startup`, when its
+batch host registers and the job has not been marked as seen for longer than `BatchStartTimeout`.
+It only marks the job as seen when the job's lowest-index node registers. Upstream 26.05 picks that
+node as the batch host unless the job asks for batch features, so the two tests normally agree.
+
+With `0035-node-list-topology-rank` the batch host is the job's lowest ranked node, which is often
+a different node. A healthy batch job is then requeued, or failed if it cannot be requeued, the
+next time its batch host registers on its own, for example after `slurmd` restarts.
+
+This patch marks the job as seen using the same test as the purge: the registering node is the
+job's `batch_host`, looked up by name.
+
+This is not an upstream change. Slurm 26.11 picks the batch host by rank and still marks the job
+as seen from its lowest-index node, so keep this patch on 26.11 unless upstream has changed that.
 
 ### 0031-topology-rank-name-order.patch
 
