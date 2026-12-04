@@ -3,9 +3,15 @@
   // build-images.yaml matrix, keeping each CUDA/OS row on the newest build in its stream.
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
-    "github>coreweave/renovate-config",
+    "config:recommended",
+    "docker:enableMajor",
+    ":disableRateLimiting",
     ":semanticCommitTypeAll(chore)",
   ],
+  dependencyDashboardTitle: "Renovate Dashboard",
+  minimumReleaseAge: "7 days",
+  internalChecksFilter: "strict",
+  rebaseWhen: "conflicted",
   semanticCommitScope: "deps",
   commitBodyTable: false,
   commitMessageLowerCase: "never",
@@ -26,6 +32,9 @@
     },
   ],
   packageRules: [
+    { matchUpdateTypes: ["major"], addLabels: ["type/major"] },
+    { matchUpdateTypes: ["minor"], addLabels: ["type/minor"] },
+    { matchUpdateTypes: ["patch"], addLabels: ["type/patch"] },
     {
       // nccl-tests tags encode CUDA version, os/variant, and nccl version:
       //   {cudaMaj}.{cudaMin}.{cudaPatch}-devel-ubuntu{os}-nccl{maj}.{min}.{patch}-1-{sha}
@@ -39,6 +48,9 @@
       // and order by CUDA patch (major slot) then nccl version (minor/patch/build).
       // The CUDA major.minor lock lives in the per-row matchCurrentValue rules below.
       matchDepNames: ["ghcr.io/coreweave/nccl-tests"],
+      // This first-party image retains its existing release-age policy.
+      minimumReleaseAge: "0 days",
+      addLabels: ["renovate/container"],
       versioning: "regex:^(?<cudamaj>\\d+)\\.(?<cudamin>\\d+)\\.(?<major>\\d+)(?<compatibility>-devel-ubuntu\\d+\\.\\d+)-nccl(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-.*$",
       // Each row still resolves to the single newest tag in its own stream, but all
       // rows are bundled into one branch/PR so a shared nccl bump doesn't spam PRs.
