@@ -27,6 +27,7 @@ licenses.
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
   - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
   - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
+  - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -205,3 +206,33 @@ It needs `0033-cyclic-layout-topology-rank`, which adds the node ordering both l
 
 This is not an upstream change. Slurm 26.11 lays out block steps with the original function again,
 after ordering each step's nodes, so the patch can be removed when the image moves to 26.11.
+
+### 0035-node-list-topology-rank.patch
+
+Slurm 26.05 numbers a step's tasks in topology rank order, but the job's node list and its batch
+host still follow the node table. A script that takes the first host of `SLURM_JOB_NODELIST` as its
+head node, or assumes the batch script runs where task 0 does, can then pick a different node from
+the one task 0 runs on.
+
+This patch gives the job's node list and CPU counts to the batch script, `salloc` and `srun` in
+rank order (`SLURM_JOB_NODELIST`, `SLURM_NODELIST`, `SLURM_JOB_CPUS_PER_NODE`,
+`SLURM_TASKS_PER_NODE`), and picks the lowest ranked node as the batch host. The first listed host,
+the batch host and the node of task 0 are then the same node. Output from `scontrol`, `squeue` and
+`sacct` is unchanged, and so are the saved state and the RPC formats.
+
+It is a backport of 19 upstream commits that are in Slurm 26.11, in this order:
+
+- The part of the topology distribution work that orders what a job is told about its nodes:
+  `c10a16caa1`, `a95a4a9492`, `4a622c17df`, `2a05495baf`, `42e6a7f969`, `5e55792907`, `8c7c00b795`,
+  `843cb9fb76`, `a26169d97c`, `d20bcba679`, `8dc5f10e0c`, `37e6f23ef2`, `13d4c9fb7c`, `c1cae14dd9`.
+- The batch host choice: `1313c89f4a`, `4509468dcd`, `9d38e8e130`, `6baf143dda`.
+- The task counts in `SLURM_TASKS_PER_NODE`: `b55483a1cf`.
+
+One is modified: `b55483a1cf` takes the node order from a function that upstream added with its
+arbitrary distribution changes, which are not backported. Here it reads the job's rank order
+directly, and a job with an arbitrary distribution has its task counts worked out as before.
+
+One change is in `slurmd`: the GRES environment of a prolog run from the batch launch. It is only
+reached when `PrologFlags` has no `Alloc`.
+
+It needs `0028-refresh-batch-job-from-batch-host`. Remove this patch when upgrading to Slurm 26.11.
