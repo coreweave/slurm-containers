@@ -37,6 +37,7 @@ licenses.
   - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
   - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
   - [0036-order-map-follows-derived-ranks.patch](#0036-order-map-follows-derived-rankspatch)
+  - [0037-tree-leaf-switch-name-order.patch](#0037-tree-leaf-switch-name-orderpatch)
 
 ### 0001-max-server-threads
 
@@ -424,3 +425,21 @@ This patch rebuilds the order map whenever the ranks are derived or dropped, and
 `job_resources_or()` changes the node set.
 
 This is not an upstream change. Remove it with `0032-derive-node-ranks`.
+
+### 0037-tree-leaf-switch-name-order.patch
+
+`topology/tree` ranks a job's nodes by leaf switch, numbering the leaf switches by their position in
+`slurmctld`'s switch table. That table is filled in the order the switches are first met while
+walking the node table, so with dynamic nodes the same topology can number its leaf switches
+differently after a `slurmctld` restart.
+
+With `0032-derive-node-ranks` a running job's ranks are built again at each restart. When the leaf
+numbering changes, the job's later steps number their tasks differently from its earlier ones and
+its node list changes order, while its batch host stays where it was.
+
+This patch ranks the leaf switches by name, so a job's order depends only on the topology. The
+order `scontrol show topology` lists switches in is unchanged.
+
+This is not an upstream change. Upstream saves each job's ranks instead of rebuilding them, so a
+running job keeps its order there, but jobs started after a restart can still be ordered
+differently from jobs started before it.
