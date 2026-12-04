@@ -25,6 +25,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
+  - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -176,3 +177,16 @@ the image moves to 26.11.
 
 `topology/flat` is not changed. It orders tasks by name only when `alpha_step_rank: true` is set on
 the flat entry in `topology.yaml`.
+
+### 0033-cyclic-layout-topology-rank.patch
+
+Slurm 26.05 applies the per job topology rank to steps with a block task distribution only. A step
+with a cyclic distribution numbers its tasks in node table order. `srun` uses cyclic by default for
+a step inside an allocation that has no more tasks than nodes and a memory request, which is how a
+step with one task per node is usually launched from a batch script.
+
+This patch makes the cyclic layout number tasks in rank order. Without ranks the layout is
+unchanged. Plane and arbitrary distributions are not changed.
+
+This is not an upstream change. Slurm 26.11 gives the same task placement by ordering each step's
+nodes before any layout runs, so the patch can be removed when the image moves to 26.11.
