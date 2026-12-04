@@ -32,6 +32,7 @@ licenses.
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0026-rebuild-priority-array-on-qos-change.patch](#0026-rebuild-priority-array-on-qos-changepatch)
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
+  - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
   - [0030-per-job-topology-rank.patch](#0030-per-job-topology-rankpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
   - [0032-derive-node-ranks.patch](#0032-derive-node-rankspatch)
@@ -264,6 +265,23 @@ connection and federation use-after-free races.
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [compare]: https://github.com/SchedMD/slurm/compare/5e080f0b3c6418c996a841bab0e12d4ba2d56195...3b7999f77e5fc464ec6d0ad479d2229597527a40
+
+### 0028-refresh-batch-job-from-batch-host.patch
+
+`slurmctld` ends a batch job as missing, with `not found BatchStartTime after startup`, when its
+batch host registers and the job has not been marked as seen for longer than `BatchStartTimeout`.
+It only marks the job as seen when the job's lowest-index node registers. Upstream 25.05 always
+picks that node as the batch host, so the two tests agree.
+
+With `0035-node-list-topology-rank` the batch host is the job's lowest ranked node, which is often
+a different node. A healthy batch job is then requeued, or failed if it cannot be requeued, the
+next time its batch host registers on its own, for example after `slurmd` restarts.
+
+This patch marks the job as seen using the same test as the purge: the registering node is the
+job's `batch_host`, looked up by name.
+
+This is not an upstream change. Slurm 26.11 picks the batch host by rank and still marks the job
+as seen from its lowest-index node, so keep this patch on 26.11 unless upstream has changed that.
 
 ### 0030-per-job-topology-rank.patch
 
