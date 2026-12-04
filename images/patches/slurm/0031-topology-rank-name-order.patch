@@ -1,0 +1,195 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/plugins/topology/block/topology_block.c b/src/plugins/topology/block/topology_block.c
+index 13a1cb07cc..3bf762d986 100644
+--- a/src/plugins/topology/block/topology_block.c
++++ b/src/plugins/topology/block/topology_block.c
+@@ -327,6 +327,9 @@ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 		count++;
+ 	}
+
++	/* Encode the alphanumeric sort order in the lower-order bits. */
++	common_topo_add_alpha_rank(node_bitmap, *node_rank, count);
++
+ 	return SLURM_SUCCESS;
+ }
+
+diff --git a/src/plugins/topology/common/common_topo.c b/src/plugins/topology/common/common_topo.c
+index 4e3d44920e..51a50fffb5 100644
+--- a/src/plugins/topology/common/common_topo.c
++++ b/src/plugins/topology/common/common_topo.c
+@@ -46,6 +46,7 @@
+ #include "src/common/node_conf.h"
+ #include "src/common/read_config.h"
+ #include "src/common/slurm_protocol_api.h"
++#include "src/common/strnatcmp.h"
+ #include "src/common/xmalloc.h"
+ #include "src/common/xstring.h"
+
+@@ -66,6 +67,11 @@ list_t *part_list = NULL;
+ bitstr_t *idle_node_bitmap;
+ #endif
+
++typedef struct {
++	char *name;
++	uint32_t pos;
++} alpha_sort_t;
++
+ typedef struct {
+ 	int *count;
+ 	int depth;
+@@ -486,6 +492,46 @@ fini:	if ((ec == SLURM_SUCCESS) && job_ptr->gres_list_req &&
+ 	return ec;
+ }
+
++/*
++ * Compare two nodes by name using the same natural ordering used by
++ * _sort_node_record_table_ptr() to sort the node table and by hostrange_cmp()
++ * to sort hostlists, so that alphabetical order is consistent across Slurm.
++ */
++static int _sort_by_name(const void *a, const void *b)
++{
++	const alpha_sort_t *n1 = a;
++	const alpha_sort_t *n2 = b;
++
++	return strnatcmp(n1->name, n2->name);
++}
++
++extern void common_topo_add_alpha_rank(bitstr_t *node_bitmap,
++				       uint32_t *node_rank, uint32_t count)
++{
++	alpha_sort_t *order_map;
++	uint32_t pos = 0;
++
++	xassert(node_bitmap);
++	xassert(node_rank);
++
++	if (!count)
++		return;
++
++	order_map = xcalloc(count, sizeof(*order_map));
++	for (int i = 0; next_node_bitmap(node_bitmap, &i); i++) {
++		order_map[pos].pos = pos;
++		order_map[pos].name = node_record_table_ptr[i]->name;
++		pos++;
++	}
++
++	/* Sort by name to determine alpha position of each node. */
++	qsort(order_map, count, sizeof(*order_map), _sort_by_name);
++	for (uint32_t i = 0; i < count; i++)
++		node_rank[order_map[i].pos] += i;
++
++	xfree(order_map);
++}
++
+ extern int common_test_node(topology_eval_t *topo_eval, int node_idx)
+ {
+ 	job_record_t *job_ptr = topo_eval->job_ptr;
+diff --git a/src/plugins/topology/common/common_topo.h b/src/plugins/topology/common/common_topo.h
+index 7a6063bb75..23b6f0d082 100644
+--- a/src/plugins/topology/common/common_topo.h
++++ b/src/plugins/topology/common/common_topo.h
+@@ -98,4 +98,15 @@ extern bool common_topo_route_part(void);
+ extern int common_topo_choose_nodes(topology_eval_t *topo_eval);
+
+ extern int common_test_node(topology_eval_t *topo_eval, int node_idx);
++
++/*
++ * Add the alphanumeric sort order of node_bitmap into the lower-order bits of
++ * node_rank.
++ *
++ * IN node_bitmap - nodes to rank; ordering matches node_rank index order
++ * IN/OUT node_rank - array of count rank values to add the alpha order into
++ * IN count - number of set bits in node_bitmap (size of node_rank)
++ */
++extern void common_topo_add_alpha_rank(bitstr_t *node_bitmap,
++				       uint32_t *node_rank, uint32_t count);
+ #endif
+diff --git a/src/plugins/topology/flat/topology_flat.c b/src/plugins/topology/flat/topology_flat.c
+index e80654f959..2db713382b 100644
+--- a/src/plugins/topology/flat/topology_flat.c
++++ b/src/plugins/topology/flat/topology_flat.c
+@@ -46,16 +46,10 @@
+ #include "slurm/slurm_errno.h"
+ #include "src/common/log.h"
+ #include "src/common/node_conf.h"
+-#include "src/common/strnatcmp.h"
+ #include "src/common/xstring.h"
+
+ #include "../common/common_topo.h"
+
+-typedef struct {
+-	uint32_t pos;
+-	char *name;
+-} alpha_sort_t;
+-
+ /* Required Slurm plugin symbols: */
+ const char plugin_name[] = "topology Flat plugin";
+ const char plugin_type[] = "topology/flat";
+@@ -115,26 +109,11 @@ extern int topology_p_whole_topo(bitstr_t *node_mask, void *tctx)
+ 	return SLURM_SUCCESS;
+ }
+
+-/*
+- * Compare two nodes by name using the same natural ordering used by
+- * _sort_node_record_table_ptr() to sort the node table and by hostrange_cmp()
+- * to sort hostlists, so that alphabetical order is consistent across Slurm.
+- */
+-static int _sort_by_name(const void *a, const void *b)
+-{
+-	const alpha_sort_t *n1 = a;
+-	const alpha_sort_t *n2 = b;
+-
+-	return strnatcmp(n1->name, n2->name);
+-}
+-
+ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 			       uint32_t *size, void *tctx)
+ {
+ 	topology_flat_config_t *cfg = tctx;
+ 	uint32_t count;
+-	uint32_t pos = 0;
+-	alpha_sort_t *order_map;
+
+ 	xassert(node_rank);
+ 	xassert(size);
+@@ -152,22 +131,10 @@ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 	if (!count)
+ 		return SLURM_SUCCESS;
+
+-	order_map = xcalloc(count, sizeof(*order_map));
+-	for (int i = 0; next_node_bitmap(node_bitmap, &i); i++) {
+-		order_map[pos].pos = pos;
+-		order_map[pos].name = node_record_table_ptr[i]->name;
+-		pos++;
+-	}
+-
+-	/* Sort by name to determine alpha position of each node. */
+-	qsort(order_map, count, sizeof(*order_map), _sort_by_name);
+ 	*node_rank = xcalloc(count, sizeof(**node_rank));
+-
+-	for (uint32_t i = 0; i < count; i++)
+-		(*node_rank)[order_map[i].pos] = i;
+-
+ 	*size = count;
+-	xfree(order_map);
++
++	common_topo_add_alpha_rank(node_bitmap, *node_rank, count);
+
+ 	return SLURM_SUCCESS;
+ }
+diff --git a/src/plugins/topology/tree/topology_tree.c b/src/plugins/topology/tree/topology_tree.c
+index 1f99d75649..345652100d 100644
+--- a/src/plugins/topology/tree/topology_tree.c
++++ b/src/plugins/topology/tree/topology_tree.c
+@@ -278,6 +278,9 @@ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 		count++;
+ 	}
+
++	/* Encode the alphanumeric sort order in the lower-order bits. */
++	common_topo_add_alpha_rank(node_bitmap, *node_rank, count);
++
+ 	return SLURM_SUCCESS;
+ }
+

@@ -24,6 +24,7 @@ licenses.
   - [0020-empty-topology](#0020-empty-topology)
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
+  - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
 
 ### 0001-max-server-threads
 
@@ -162,3 +163,16 @@ greater than the RealMemory value, which is the Pod memory request/limit.
 
 Fix: Preserve the existing calculation when physical memory is greater
 than the detected limit, and otherwise clamp MemSpecLimit to 0.
+
+### 0031-topology-rank-name-order.patch
+
+Slurm 26.05 numbers a step's tasks from a per job topology rank, which groups a job's nodes by block
+(`topology/block`) or leaf switch (`topology/tree`). Inside a block or switch the nodes keep their
+node table order, and dynamic nodes are in the table in the order they registered.
+
+This patch orders the nodes inside each block or switch by name. It is a backport of three upstream
+commits that are in Slurm 26.11 (`695f6178b8`, `5d17f22c37`, `983186805d`) and can be removed when
+the image moves to 26.11.
+
+`topology/flat` is not changed. It orders tasks by name only when `alpha_step_rank: true` is set on
+the flat entry in `topology.yaml`.
