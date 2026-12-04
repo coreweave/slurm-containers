@@ -29,6 +29,7 @@ licenses.
   - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
   - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
   - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
+  - [0037-tree-leaf-switch-name-order.patch](#0037-tree-leaf-switch-name-orderpatch)
 
 ### 0001-max-server-threads
 
@@ -254,3 +255,19 @@ One change is in `slurmd`: the GRES environment of a prolog run from the batch l
 reached when `PrologFlags` has no `Alloc`.
 
 It needs `0028-refresh-batch-job-from-batch-host`. Remove this patch when upgrading to Slurm 26.11.
+
+### 0037-tree-leaf-switch-name-order.patch
+
+`topology/tree` ranks a job's nodes by leaf switch, numbering the leaf switches by their position in
+`slurmctld`'s switch table. That table is filled in the order the switches are first met while
+walking the node table, so with dynamic nodes the same topology can number its leaf switches
+differently after a `slurmctld` restart.
+
+Slurm 26.05 saves each job's ranks with the job, so a running job keeps the order it started with.
+A job started after such a restart can still get its node list, task numbering and batch host in a
+different leaf switch order from a job that ran on the same nodes before it.
+
+This patch ranks the leaf switches by name, so a job's order depends only on the topology. The
+order `scontrol show topology` lists switches in is unchanged.
+
+This is not an upstream change, and Slurm 26.11 numbers leaf switches the same way as 26.05.
