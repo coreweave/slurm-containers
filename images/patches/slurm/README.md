@@ -34,6 +34,7 @@ licenses.
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
   - [0030-per-job-topology-rank.patch](#0030-per-job-topology-rankpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
+  - [0032-derive-node-ranks.patch](#0032-derive-node-rankspatch)
 
 ### 0001-max-server-threads
 
@@ -318,3 +319,29 @@ Without `AlphaStepRank`, `topology/flat` keeps node table order.
 
 Remove this patch when upgrading to Slurm 26.11. On Slurm 26.05 the two unmodified commits are
 still needed, and `topology/flat` uses the upstream `topology.yaml` option.
+
+### 0032-derive-node-ranks.patch
+
+Slurm 26.05 saves each job's node ranks in the job state and sends them to `slurmstepd`. That would
+change the 25.05 state and wire formats, so `0030-per-job-topology-rank` leaves it out and this
+patch builds the ranks from the topology instead: when `slurmctld` loads job state at a restart or
+reconfigure, and when a job is expanded.
+
+This is not an upstream change. What follows from it:
+
+- A job that was already running when `slurmctld` first starts with these patches gets ranks at
+  that start, so steps it creates afterwards number their tasks by rank where earlier steps of the
+  same job used node table order.
+- Ranks are built from the topology at the time of the restart.
+- A step created by a `slurmstepd` step manager (`SlurmctldParameters=enable_stepmgr` or
+  `--stepmgr`) has no ranks and follows node table order.
+
+It also changes two places that `0030-per-job-topology-rank` leaves as upstream has them:
+
+- At allocation the ranks are only built when the job is being started. Upstream also builds them
+  for will-run and test-only passes, which discard the result, and a will-run pass may have no
+  partition to take the topology from.
+- `job_resources_or()` drops a job's ranks when it replaces the node bitmap. Nothing calls that
+  function in 25.05, and upstream removed it in 26.05.
+
+Remove this patch with `0030-per-job-topology-rank`.

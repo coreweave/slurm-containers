@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/common/job_resources.c b/src/common/job_resources.c
+index 005438ba38..e8f2031f73 100644
+--- a/src/common/job_resources.c
++++ b/src/common/job_resources.c
+@@ -50,6 +50,9 @@
+ #include "src/common/xassert.h"
+ #include "src/common/xmalloc.h"
+ #include "src/common/xstring.h"
++
++#include "src/interfaces/topology.h"
++
+ #include "src/slurmctld/slurmctld.h"
+
+
+@@ -357,6 +360,28 @@ extern job_resources_t *copy_job_resources(job_resources_t *job_resrcs_ptr)
+ 	return new_layout;
+ }
+
++extern void job_resources_set_node_ranks(job_record_t *job_ptr)
++{
++	job_resources_t *job_resrcs_ptr = job_ptr->job_resrcs;
++	uint32_t cnt = 0;
++
++	if (!job_resrcs_ptr)
++		return;
++
++	xfree(job_resrcs_ptr->node_ranks);
++	if (!job_ptr->part_ptr || (job_resrcs_ptr->nhosts <= 1) ||
++	    (slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK))
++		return;
++
++	if (topology_g_get_rank(job_resrcs_ptr->node_bitmap,
++				&job_resrcs_ptr->node_ranks, &cnt,
++				job_ptr->part_ptr->topology_idx) ||
++	    (job_resrcs_ptr->node_ranks && (cnt != job_resrcs_ptr->nhosts))) {
++		error("problem building node_ranks array for %pJ", job_ptr);
++		xfree(job_resrcs_ptr->node_ranks);
++	}
++}
++
+ extern void free_job_resources(job_resources_t **job_resrcs_pptr)
+ {
+ 	job_resources_t *job_resrcs_ptr = *job_resrcs_pptr;
+@@ -1386,6 +1411,7 @@ extern int job_resources_or(job_resources_t *job_resrcs1_ptr,
+
+ 	/* Update data structure fields as needed */
+ 	job_resrcs1_ptr->nhosts = node_inx + 1;
++	xfree(job_resrcs1_ptr->node_ranks);
+ 	FREE_NULL_BITMAP(job_resrcs1_ptr->core_bitmap);
+ 	job_resrcs1_ptr->core_bitmap = job_resrcs_new->core_bitmap;
+ 	FREE_NULL_BITMAP(job_resrcs1_ptr->node_bitmap);
+diff --git a/src/common/job_resources.h b/src/common/job_resources.h
+index c35de58b31..bec05d8587 100644
+--- a/src/common/job_resources.h
++++ b/src/common/job_resources.h
+@@ -190,6 +190,14 @@ extern job_resources_t *copy_job_resources(job_resources_t *job_resrcs_ptr);
+  *	unpack_job_resources() */
+ extern void free_job_resources(job_resources_t **job_resrcs_pptr);
+
++/*
++ * Build the topology rank of each node allocated to a job, replacing any ranks
++ * its job_resources already holds. The ranks are not part of the saved job
++ * state, so they are derived from the topology. The job is left without ranks
++ * when it has a single node, when CR_NO_DIST_TOPO_BLOCK is set, or on failure.
++ */
++extern void job_resources_set_node_ranks(job_record_t *job_ptr);
++
+ /* Log the contents of a job_resources data structure using info() */
+ extern void log_job_resources(void *job_ptr);
+
+diff --git a/src/plugins/select/cons_tres/job_test.c b/src/plugins/select/cons_tres/job_test.c
+index 9d7b85e83f..ef2aa62518 100644
+--- a/src/plugins/select/cons_tres/job_test.c
++++ b/src/plugins/select/cons_tres/job_test.c
+@@ -2089,7 +2089,8 @@ alloc_job:
+ 	_free_avail_res_array(avail_res_array);
+ 	free_core_array(&avail_cores);
+
+-	if ((error_code == SLURM_SUCCESS) && (job_res->nhosts > 1) &&
++	if ((error_code == SLURM_SUCCESS) && (mode == SELECT_MODE_RUN_NOW) &&
++	    (job_res->nhosts > 1) &&
+ 	    !(slurm_conf.select_type_param & SELECT_NO_DIST_TOPO_BLOCK)) {
+ 		uint32_t cnt = 0;
+ 		error_code =
+diff --git a/src/plugins/select/cons_tres/select_cons_tres.c b/src/plugins/select/cons_tres/select_cons_tres.c
+index 10fbdfee69..259bd57705 100644
+--- a/src/plugins/select/cons_tres/select_cons_tres.c
++++ b/src/plugins/select/cons_tres/select_cons_tres.c
+@@ -590,6 +590,7 @@ extern int select_p_job_expand(job_record_t *from_job_ptr,
+ 	/* Now swap data: "new" -> "to" and clear "from" */
+ 	free_job_resources(&to_job_ptr->job_resrcs);
+ 	to_job_ptr->job_resrcs = new_job_resrcs_ptr;
++	job_resources_set_node_ranks(to_job_ptr);
+
+ 	to_job_ptr->cpu_cnt = to_job_ptr->total_cpus;
+ 	to_job_ptr->details->min_cpus = to_job_ptr->total_cpus;
+diff --git a/src/slurmctld/read_config.c b/src/slurmctld/read_config.c
+index b1e101fc6d..08a92bf3e1 100644
+--- a/src/slurmctld/read_config.c
++++ b/src/slurmctld/read_config.c
+@@ -1361,6 +1361,8 @@ void _sync_jobs_to_conf(void)
+ 		}
+ 		if (reset_node_bitmap(job_ptr))
+ 			job_fail = true;
++		if (!job_fail && running_cons_tres())
++			job_resources_set_node_ranks(job_ptr);
+ 		if (!job_fail &&
+ 		    job_ptr->job_resrcs &&
+ 		    (running_cons_tres() || gang_flag) &&
