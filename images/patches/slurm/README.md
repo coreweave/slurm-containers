@@ -32,6 +32,7 @@ licenses.
   - [0030-per-job-topology-rank.patch](#0030-per-job-topology-rankpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
   - [0032-derive-node-ranks.patch](#0032-derive-node-rankspatch)
+  - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -327,3 +328,16 @@ It also changes two places that `0030-per-job-topology-rank` leaves as upstream 
   function in 25.11, and upstream removed it in 26.05.
 
 Remove this patch with `0030-per-job-topology-rank`.
+
+### 0033-cyclic-layout-topology-rank.patch
+
+`0030-per-job-topology-rank` applies the rank to steps with a block task distribution only. A step
+with a cyclic distribution numbers its tasks in node table order. `srun` uses cyclic by default for
+a step inside an allocation that has no more tasks than nodes and a memory request, which is how a
+step with one task per node is usually launched from a batch script.
+
+This patch makes the cyclic layout number tasks in rank order. Without ranks the layout is
+unchanged. Plane and arbitrary distributions are not changed.
+
+This is not an upstream change. Slurm 26.11 gives the same task placement by ordering each step's
+nodes before any layout runs, so the patch can be removed when the image moves to 26.11.
