@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/plugins/topology/tree/topology_tree.c b/src/plugins/topology/tree/topology_tree.c
+index 015e1a4b09..9cb6634c3a 100644
+--- a/src/plugins/topology/tree/topology_tree.c
++++ b/src/plugins/topology/tree/topology_tree.c
+@@ -38,6 +38,8 @@
+  *  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA.
+ \*****************************************************************************/
+
++#define _GNU_SOURCE
++
+ #include <math.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -49,6 +51,7 @@
+ #include "src/common/bitstring.h"
+ #include "src/common/log.h"
+ #include "src/common/node_conf.h"
++#include "src/common/strnatcmp.h"
+ #include "src/common/xstring.h"
+
+ #include "src/slurmctld/locks.h"
+@@ -256,10 +259,44 @@ extern int topology_p_whole_topo(bitstr_t *node_mask, void *tctx)
+ 	return SLURM_SUCCESS;
+ }
+
++static int _cmp_switch_name(const void *x, const void *y, void *arg)
++{
++	switch_record_t *switch_table = arg;
++
++	return strnatcmp(switch_table[*(const int *) x].name,
++			 switch_table[*(const int *) y].name);
++}
++
++/*
++ * Rank the leaf switches by name. The order of switch_table depends on the
++ * order the nodes were in when the topology was built, which can differ
++ * between two starts of slurmctld.
++ * RET array indexed by switch_table position, 0 for a switch that is not a leaf
++ */
++static uint32_t *_leaf_switch_ranks(tree_context_t *ctx)
++{
++	uint32_t *leaf_rank = xcalloc(ctx->switch_count, sizeof(*leaf_rank));
++	int *leaves = xcalloc(ctx->switch_count, sizeof(*leaves));
++	int leaf_cnt = 0;
++
++	for (int j = 0; j < ctx->switch_count; j++) {
++		if (ctx->switch_table[j].level == 0)
++			leaves[leaf_cnt++] = j;
++	}
++	qsort_r(leaves, leaf_cnt, sizeof(*leaves), _cmp_switch_name,
++		ctx->switch_table);
++	for (int k = 0; k < leaf_cnt; k++)
++		leaf_rank[leaves[k]] = k + 1;
++	xfree(leaves);
++
++	return leaf_rank;
++}
++
+ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 			       uint32_t *size, void *tctx)
+ {
+ 	uint32_t count = 0;
++	uint32_t *leaf_rank;
+ 	tree_context_t *ctx = tctx;
+
+ 	xassert(node_rank);
+@@ -279,23 +316,23 @@ extern int topology_p_get_rank(bitstr_t *node_bitmap, uint32_t **node_rank,
+ 	*node_rank = xcalloc(count, sizeof(**node_rank));
+ 	*size = count;
+
++	leaf_rank = _leaf_switch_ranks(ctx);
+ 	count = 0;
+ 	for (int i = 0; next_node_bitmap(node_bitmap, &i); i++) {
+ 		switch_record_t *switch_ptr = ctx->switch_table;
+-		uint32_t switch_rank = 1;
+
+ 		for (int j = 0; j < ctx->switch_count; j++, switch_ptr++) {
+ 			if (switch_ptr->level != 0)
+ 				continue;
+ 			if (bit_test(switch_ptr->node_bitmap, i)) {
+-				(*node_rank)[count] = switch_rank
++				(*node_rank)[count] = leaf_rank[j]
+ 						      << TOPO_RANK_ID_SHIFT;
+ 				break;
+ 			}
+-			switch_rank++;
+ 		}
+ 		count++;
+ 	}
++	xfree(leaf_rank);
+
+ 	/* Encode the alphanumeric sort order in the lower-order bits. */
+ 	common_topo_add_alpha_rank(node_bitmap, *node_rank, count);
