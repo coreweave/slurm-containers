@@ -449,7 +449,8 @@ per-node arrays saved and sent with it, and every reader finds its position by n
 - A step created before the patch keeps its own order until it ends.
 - After a rollback to an image without this patch, a running step with different task counts per
   node has its CPUs and memory returned to the wrong nodes of its job.
-- A step's node list in `scontrol show step`, `squeue -s` and `sacct` is no longer sorted.
+- A step's node list in `sacct` is no longer sorted. `scontrol show step` and `squeue -s` sort it
+  themselves and look the same as before.
 - A step that would include a node with no free CPUs fails to start with an error. Before, that
   node was skipped silently.
 - Steps created by a `slurmstepd` step manager are unchanged and follow node table order.
