@@ -29,6 +29,7 @@ licenses.
   - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
   - [0037-tree-leaf-switch-name-order.patch](#0037-tree-leaf-switch-name-orderpatch)
   - [0038-step-node-topology-rank.patch](#0038-step-node-topology-rankpatch)
+  - [0039-job-node-list-bitmap-order.patch](#0039-job-node-list-bitmap-orderpatch)
 
 ### 0001-max-server-threads
 
@@ -291,5 +292,19 @@ per-node arrays saved and sent with it, and every reader finds its position by n
   themselves and look the same as before.
 - A step that would include a node with no free CPUs fails to start with an error. Before, that
   node was skipped silently.
+
+Remove this patch when upgrading to Slurm 26.11.
+
+### 0039-job-node-list-bitmap-order.patch
+
+Slurm keeps a job's per-node data, such as the job's GRES in the prolog and epilog and the node
+positions in its credential, in the order of the job's node list as it was built at allocation,
+which is node table order. When a job loses a node (`scontrol update` to shrink it, or a node
+failure with `--no-kill`) or is expanded, `slurmctld` rebuilt that list sorted by name, and so did
+a `slurmstepd` step manager when its job shrank. With dynamic nodes the node table is not in name
+order, so after such a change the per-node data could refer to the wrong node.
+
+This patch rebuilds the list in node table order in those places. It is upstream commit
+`e39b2f3a43` from Slurm 26.11, unmodified.
 
 Remove this patch when upgrading to Slurm 26.11.
