@@ -26,10 +26,9 @@ licenses.
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
   - [0031-topology-rank-name-order.patch](#0031-topology-rank-name-orderpatch)
-  - [0033-cyclic-layout-topology-rank.patch](#0033-cyclic-layout-topology-rankpatch)
-  - [0034-block-layout-topology-rank.patch](#0034-block-layout-topology-rankpatch)
   - [0035-node-list-topology-rank.patch](#0035-node-list-topology-rankpatch)
   - [0037-tree-leaf-switch-name-order.patch](#0037-tree-leaf-switch-name-orderpatch)
+  - [0038-step-node-topology-rank.patch](#0038-step-node-topology-rankpatch)
 
 ### 0001-max-server-threads
 
@@ -199,33 +198,6 @@ the image moves to 26.11.
 `topology/flat` is not changed. It orders tasks by name only when `alpha_step_rank: true` is set on
 the flat entry in `topology.yaml`.
 
-### 0033-cyclic-layout-topology-rank.patch
-
-Slurm 26.05 applies the per job topology rank to steps with a block task distribution only. A step
-with a cyclic distribution numbers its tasks in node table order. `srun` uses cyclic by default for
-a step inside an allocation that has no more tasks than nodes and a memory request, which is how a
-step with one task per node is usually launched from a batch script.
-
-This patch makes the cyclic layout number tasks in rank order. Without ranks the layout is
-unchanged. Plane and arbitrary distributions are not changed.
-
-This is not an upstream change. Slurm 26.11 gives the same task placement by ordering each step's
-nodes before any layout runs, so the patch can be removed when the image moves to 26.11.
-
-### 0034-block-layout-topology-rank.patch
-
-Slurm 26.05 lays out a block distributed step with a function of its own whenever the job has
-topology ranks. That function spreads tasks evenly over the nodes and has no pack nodes branch, so
-`srun -m pack` and `SelectTypeParameters=CR_PACK_NODES` stop changing how many tasks each node gets,
-while step node selection still honours them.
-
-This patch has the original block layout walk the nodes in rank order, for both the packed and the
-spread task counts, and removes the rank specific function. Without ranks the layout is unchanged.
-It needs `0033-cyclic-layout-topology-rank`, which adds the node ordering both layouts use.
-
-This is not an upstream change. Slurm 26.11 lays out block steps with the original function again,
-after ordering each step's nodes, so the patch can be removed when the image moves to 26.11.
-
 ### 0035-node-list-topology-rank.patch
 
 Slurm 26.05 numbers a step's tasks in topology rank order, but the job's node list and its batch
@@ -271,3 +243,53 @@ This patch ranks the leaf switches by name, so a job's order depends only on the
 order `scontrol show topology` lists switches in is unchanged.
 
 This is not an upstream change, and Slurm 26.11 numbers leaf switches the same way as 26.05.
+
+### 0038-step-node-topology-rank.patch
+
+With the patches above, a job's node list, batch host and task numbering follow the topology rank,
+but each step's own node list still follows the node table. `SLURM_NODEID`,
+`SLURM_STEP_NODELIST`, `SLURM_STEP_TASKS_PER_NODE` and, inside a step, `SLURM_TASKS_PER_NODE` then
+disagree with the job's node list: the node with `SLURM_NODEID=0` is not always the first host of
+`SLURM_JOB_NODELIST` or the node running task 0. Launchers that take a node rank from
+`SLURM_NODEID`, such as `torchrun --node_rank`, hang.
+
+Slurm 26.05 also applies the rank to the block task distribution only, with a layout function of
+its own that does not pack nodes: `srun -m pack` and `SelectTypeParameters=CR_PACK_NODES` have no
+effect on how many tasks each node gets. A step with a cyclic distribution numbers its tasks in
+node table order.
+
+This patch builds each step's node list in rank order before the tasks are laid out, so the step's
+variables agree with the job's. The task layout code no longer sorts, and the rank specific block
+layout is removed: block, cyclic and plane distributions and pack nodes all follow the order of the
+list they are given, as in Slurm 26.11.
+
+It is a backport from Slurm 26.11, in this order: `5afec90d1c`, `8ae05038c5`, `b27aadc980`,
+`bcc4115569`, `e1385e0660`, `d82e28200d`, `11d2ab922b`, `af074f66b8`, `2cc98315fc`, part of
+`c7eeeafbe1`, `d729082401`, `8dcc29b5ae`, `4f991b67ff`, `410368ef78`, `34cba7b92e`, `141fd3c79e`
+and `509ef41450`, with a unit test of ours for the layout. What differs from upstream:
+
+- From `c7eeeafbe1` only the helper that walks a step's nodes in the step's own order is taken. It
+  is needed so that a step with an arbitrary distribution pairs its per-node counts with the right
+  nodes. The change to how an arbitrary distribution orders its nodes is not taken, so such a step
+  keeps its node list sorted by name.
+- `509ef41450` is required with dynamic nodes: without it, tearing down a step whose node has been
+  deleted reads a bad index.
+
+No RPC or state format changes. What changes is the order of the step's node list and of the
+per-node arrays saved and sent with it, and every reader finds its position by name in that list:
+
+- For steps created by `slurmctld`, `slurmd`, `slurmstepd` and `srun` need no change, so the
+  variables follow the rank as soon as `slurmctld` runs this patch.
+- Steps created by a `slurmstepd` step manager are built by the same code inside `slurmstepd`,
+  which receives the job's ranks. They follow the rank once the node's `slurmstepd` has this patch.
+  Until then they behave as in unpatched 26.05. When a step manager job shrinks, the step manager
+  now also drops the removed node from its copy of the job's resources (`2cc98315fc`).
+- A step created before the patch keeps its own order until it ends.
+- After a rollback to an image without this patch, a running step with different task counts per
+  node has its CPUs and memory returned to the wrong nodes of its job.
+- A step's node list in `sacct` is no longer sorted. `scontrol show step` and `squeue -s` sort it
+  themselves and look the same as before.
+- A step that would include a node with no free CPUs fails to start with an error. Before, that
+  node was skipped silently.
+
+Remove this patch when upgrading to Slurm 26.11.
