@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/common/job_resources.c b/src/common/job_resources.c
+index c994f43e63..bcdd0b2f5b 100644
+--- a/src/common/job_resources.c
++++ b/src/common/job_resources.c
+@@ -1581,7 +1581,7 @@ extern int extract_job_resources_node(job_resources_t *job, uint32_t node_id)
+ 	}
+
+ 	xfree(job->nodes);
+-	job->nodes = bitmap2node_name(job->node_bitmap);
++	job->nodes = bitmap2node_name_sortable(job->node_bitmap, false);
+ 	job->ncpus = build_job_resources_cpu_array(job);
+ 	build_job_resources_order_map(job);
+
+diff --git a/src/plugins/select/cons_tres/select_cons_tres.c b/src/plugins/select/cons_tres/select_cons_tres.c
+index 815aec7ab7..1c9e6feca9 100644
+--- a/src/plugins/select/cons_tres/select_cons_tres.c
++++ b/src/plugins/select/cons_tres/select_cons_tres.c
+@@ -472,8 +472,9 @@ extern int select_p_job_expand(job_record_t *from_job_ptr,
+ 		to_job_resrcs_ptr->ncpus;
+ 	new_job_resrcs_ptr->node_req = to_job_resrcs_ptr->node_req;
+ 	new_job_resrcs_ptr->node_bitmap = tmp_bitmap;
+-	new_job_resrcs_ptr->nodes = bitmap2node_name(new_job_resrcs_ptr->
+-						     node_bitmap);
++	new_job_resrcs_ptr->nodes =
++		bitmap2node_name_sortable(new_job_resrcs_ptr->node_bitmap,
++					  false);
+ 	new_job_resrcs_ptr->whole_node = to_job_resrcs_ptr->whole_node;
+ 	new_job_resrcs_ptr->threads_per_core =
+ 		to_job_resrcs_ptr->threads_per_core;
+diff --git a/src/slurmctld/job_mgr.c b/src/slurmctld/job_mgr.c
+index ab48ec2d65..701a176e11 100644
+--- a/src/slurmctld/job_mgr.c
++++ b/src/slurmctld/job_mgr.c
+@@ -3140,7 +3140,7 @@ extern void excise_node_from_job(job_record_t *job_ptr,
+ {
+ 	make_node_idle(node_ptr, job_ptr); /* updates bitmap */
+ 	xfree(job_ptr->nodes);
+-	job_ptr->nodes = bitmap2node_name(job_ptr->node_bitmap);
++	job_ptr->nodes = bitmap2node_name_sortable(job_ptr->node_bitmap, false);
+
+ 	job_ptr->total_nodes = job_ptr->node_cnt = bit_set_count(job_ptr->node_bitmap);
+
