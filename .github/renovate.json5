@@ -3,9 +3,14 @@
   // build-images.yaml matrix, keeping each CUDA/OS row on the newest build in its stream.
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
-    "github>coreweave/renovate-config",
+    "github>coreweave/actions-public//renovate/default.json",
+    "docker:enableMajor",
+    ":disableRateLimiting",
     ":semanticCommitTypeAll(chore)",
   ],
+  dependencyDashboardTitle: "Renovate Dashboard",
+  internalChecksFilter: "strict",
+  rebaseWhen: "conflicted",
   semanticCommitScope: "deps",
   commitBodyTable: false,
   commitMessageLowerCase: "never",
@@ -26,6 +31,9 @@
     },
   ],
   packageRules: [
+    { matchUpdateTypes: ["major"], addLabels: ["type/major"] },
+    { matchUpdateTypes: ["minor"], addLabels: ["type/minor"] },
+    { matchUpdateTypes: ["patch"], addLabels: ["type/patch"] },
     {
       // nccl-tests tags encode CUDA version, os/variant, and nccl version:
       //   {cudaMaj}.{cudaMin}.{cudaPatch}-devel-ubuntu{os}-nccl{maj}.{min}.{patch}-1-{sha}
@@ -39,7 +47,12 @@
       // and order by CUDA patch (major slot) then nccl version (minor/patch/build).
       // The CUDA major.minor lock lives in the per-row matchCurrentValue rules below.
       matchDepNames: ["ghcr.io/coreweave/nccl-tests"],
-      versioning: "regex:^(?<cudamaj>\\d+)\\.(?<cudamin>\\d+)\\.(?<major>\\d+)(?<compatibility>-devel-ubuntu\\d+\\.\\d+)-nccl(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-.*$",
+      // This first-party image retains its existing release-age policy.
+      minimumReleaseAge: "0 days",
+      addLabels: ["renovate/container"],
+      // Release tags end in a build number and Git SHA. Require that suffix
+      // so testing and single-architecture tags cannot enter the group.
+      versioning: "regex:^(?<cudamaj>\\d+)\\.(?<cudamin>\\d+)\\.(?<major>\\d+)(?<compatibility>-devel-ubuntu\\d+\\.\\d+)-nccl(?<minor>\\d+)\\.(?<patch>\\d+)\\.(?<build>\\d+)-[0-9]+-[0-9a-f]+$",
       // Each row still resolves to the single newest tag in its own stream, but all
       // rows are bundled into one branch/PR so a shared nccl bump doesn't spam PRs.
       separateMinorPatch: false,
@@ -47,11 +60,6 @@
       groupName: "nccl-tests base images",
       // CUDA-patch bumps land in the major slot; keep the commit type uniform.
       semanticCommitType: "chore",
-    },
-    {
-      // Exclude noisy tag variants (-testing- prereleases and -arm single-arch builds).
-      matchDepNames: ["ghcr.io/coreweave/nccl-tests"],
-      allowedVersions: "!/(-testing-|-arm$)/",
     },
     // Per-row locks: each matrix entry (CUDA major.minor + OS) stays within its own
     // stream. All rows are bundled into one branch/PR via the groupName above, so no
