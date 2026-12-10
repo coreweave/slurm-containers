@@ -164,10 +164,16 @@ jobs:
   # `cache` package rather than next to the image: CI builds (under dev/) and release builds of
   # the same image then share one cache, and no cache tags appear on the published images. The
   # cache is also kept per Slurm release line (see cache_line in parse-build-settings).
+  #
+  # GHCR allows 2000 requests a minute. Builds that start together finish and push together, and
+  # with every matrix entry running at once the pushes go over that limit for several minutes.
+  # max-parallel caps how many entries of each job run at once (each entry is one build per
+  # architecture), and rate-limit-retries keeps a rate-limited push retrying for about ten minutes.
   build-controller-images:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
     permissions:
@@ -177,6 +183,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -197,6 +204,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
     permissions:
@@ -206,6 +214,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -226,6 +235,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
     permissions:
@@ -235,6 +245,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -255,6 +266,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
     permissions:
@@ -264,6 +276,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
