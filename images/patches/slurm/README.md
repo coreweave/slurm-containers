@@ -18,18 +18,13 @@ licenses.
   - [0003-revert-no-dynamic-sort](#0003-revert-no-dynamic-sort)
   - [0004-rest-get-node-default-flags](#0004-rest-get-node-default-flags)
   - [0005-allow-persistent-none](#0005-allow-persistent-none)
-  - [0006-allow-all-topology](#0006-allow-all-topology)
   - [0007-cgroup-v2](#0007-cgroup-v2)
   - [0008-job-skip-ids](#0008-job-skip-ids)
-  - [0015-remove-gres-core-range-matches-sock.patch](#0015-remove-gres-core-range-matches-sockpatch)
   - [0016-scontrol-dashboards](#0016-scontrol-dashboards)
   - [0019-empty-pids-retry](#0019-empty-pids-retry)
   - [0020-empty-topology](#0020-empty-topology)
-  - [0021-revert-remove-cg-limits.patch](#0021-revert-remove-cg-limitspatch)
-  - [0022-move-persist-conn-shutdown.patch](#0022-move-persist-conn-shutdownpatch)
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
-  - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
 
 ### 0001-max-server-threads
@@ -101,22 +96,6 @@ client library instead of making new connections for each message and should be 
 We have not submitted this to the upstream project because their current stance is not to address
 the various other bugs we have reported and because this is considered a feature request, not a bug.
 
-### 0006-allow-all-topology
-
-This patch allows for both `topology/tree` and `topology/block` configuration to be present in the
-topology configuration file `topology.conf`. This is done by updating the flags used in parsing the
-file to ignore lines that do not match the expected contents for each of the topology plugins.
-Without this patch when the topology plugins encounter a line that does not match their expected
-format, `slurmctld` will exit with error
-`something wrong with opening/reading /etc/slurm/topology.conf: Invalid argument`.
-
-This is to allow generating information for both topology plugins in the `topology.conf` file by
-SUNK without being conditional on which plugin is currently active. Validation that the expected
-topology is loaded can still be done by `scontrol show topo`. Since the topology is generated it is
-unlikely to have the type of formatting errors on lines that the prior behavior would catch.
-Additionally, having a functional `slurmctld` even with "degradation" with respect to topology is
-preferred over it being non-functional and taking the cluster down.
-
 ### 0007-cgroup-v2
 
 This patch bypasses an issue with the Slurm cgroup/v2 plugin in which processes are incorrectly
@@ -136,14 +115,6 @@ and allows Slurm to continue to process jobs.
 
 If upstream was to correct the root cause of why job ids become corrupted or handle corrupted job
 ids gracefully then this patch would no longer be required.
-
-### 0015-remove-gres-core-range-matches-sock.patch
-
-This is reverting a change that was first introduced in the following commit:
-[Slurm Commit](https://github.com/SchedMD/slurm/commit/b886b6e82fc5194e057488027a29d201c10846bb)
-
-When we have the previous 0011-25.05-container-fixes patch applied, the newly constrained node will never
-be allowed to join the cluster because the gres core range will never match the socket count.
 
 ### 0016-scontrol-dashboards
 
@@ -187,26 +158,6 @@ assumptions.
 This patch can be removed if upstream handles an empty topology.conf gracefully without
 terminating the daemon.
 
-### 0021-revert-remove-cg-limits.patch
-
-This patch reverts the following commit to allow SlurmdSpecOverride to work in cgroupv1 setups by
-allowing the constraints detected by hwloc to persist.
-
-[Slurm Commit](https://github.com/SchedMD/slurm/commit/e4c8a1755e5a58523f85da02a7a4ca6ed057a4a2)
-
-### 0022-move-persist-conn-shutdown.patch
-
-This fixes a race condition when using persistent connections
-in `slurm_persist_conn_recv_server_fini` and `_service_connection`.
-When a shutdown is signaled via reconfigure, there is a race between the call to
-`pthread_detach` in `_service_connection` and `slurm_thread_join` in
-`slurm_persist_conn_recv_server_fini`. This patch adds a guard around `pthread_detach`
-to only run when we are not shutting down.
-
-Notes from `pthead_detch` man
->       Once a thread has been detached, it can't be joined with
->       pthread_join(3) or be made joinable again.
-
 ### 0023-fail-bad-constraints.patch
 
 In SLURM when a job fails due to not being able to meet the segment size requirements, the reason is `FAIL_BAD_CONSTRAINTS`. When a job is in this state, it is set to priority = 0, which is a held state. The scheduler will skip evaluating the job on future runs.
@@ -227,37 +178,6 @@ greater than the RealMemory value, which is the Pod memory request/limit.
 
 Fix: Preserve the existing calculation when physical memory is greater
 than the detected limit, and otherwise clamp MemSpecLimit to 0.
-
-### 0025-keep-multi-qos-on-reload.patch
-
-Backport of SchedMD commit [49749a8b1b] (Ticket 23033), which lands on `master` and 26.05 (first
-tagged in `slurm-26-05-4-1`) but was not backported to 25.11.
-
-When `slurmctld` reloads a job from the state file after a restart or reconfigure, `_get_qos_info()`
-rebuilds the job's QoS list from the multi-QoS request string and always selected the first entry of
-the priority-sorted list. A running job submitted with multiple QoS could therefore be silently moved
-to a different QoS than the one it was started under. The fix keeps the job's saved `qos_id` when it
-is still part of the request list, and otherwise logs a message and falls back to the
-highest-priority QoS. New submissions and job updates pass `qos_id == 0`, so their behavior is
-unchanged.
-
-This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this patch when
-upgrading to Slurm 26.05.
-
-[49749a8b1b]: https://github.com/SchedMD/slurm/commit/49749a8b1b93bc85bdab28d3a4c7f1ecacb826eb
-
-### 0026-rebuild-priority-array-on-qos-change.patch
-
-Backport of SchedMD commit [d07dbd9cb9], included upstream starting with Slurm 26.05.6.
-
-When a job's requested QoS list grows, its existing `priority_array` can be too small for priority
-recalculation, causing an out-of-bounds write. The fix frees the array when the QoS list changes so
-the priority plugin rebuilds it at the new size.
-
-This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this patch when
-upgrading to Slurm 26.05.6 or later.
-
-[d07dbd9cb9]: https://github.com/SchedMD/slurm/commit/d07dbd9cb986f335c423008e27dc2fdf819e9d78
 
 ### 0028-refresh-batch-job-from-batch-host.patch
 
