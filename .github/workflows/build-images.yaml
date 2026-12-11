@@ -32,22 +32,46 @@ env:
   combined_image_names_artifact_file: built_image_names.json
 
   build-settings: |
+    - os: ubuntu26.04
+      controller_parent_image: ubuntu:resolute-20261123
+      python_version: '3.14'
+      cuda:
+        - name: cu133
+          image: ghcr.io/coreweave/nccl-tests:13.3.1-devel-ubuntu26.04-nccl2.32.7-1-c143411
+        - name: cu134
+          image: ghcr.io/coreweave/nccl-tests:13.4.3-devel-ubuntu26.04-nccl2.32.7-1-c143411
+        - name: cu135
+          image: ghcr.io/coreweave/nccl-tests:13.5.0-devel-ubuntu26.04-nccl2.32.7-1-c143411
+      slurm_pmix_version: pmix2
+      libjson_version: 5
+      libhdf5_version: '310'
+      libhdf5_hl_version: '310'
+      libhdf5_cpp_version: '310'
     - os: ubuntu24.04
-      controller_parent_image: ubuntu:noble-20260210.1
+      controller_parent_image: ubuntu:noble-20261120.1
       python_version: '3.12'
       cuda:
         - name: cu129
-          image: ghcr.io/coreweave/nccl-tests:12.9.2-devel-ubuntu24.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:12.9.2-devel-ubuntu24.04-nccl2.32.7-1-c143411
         - name: cu130
-          image: ghcr.io/coreweave/nccl-tests:13.0.3-devel-ubuntu24.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.0.3-devel-ubuntu24.04-nccl2.32.7-1-c143411
         - name: cu131
-          image: ghcr.io/coreweave/nccl-tests:13.1.2-devel-ubuntu24.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.1.2-devel-ubuntu24.04-nccl2.32.7-1-c143411
         - name: cu132
-          image: ghcr.io/coreweave/nccl-tests:13.2.2-devel-ubuntu24.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.2.2-devel-ubuntu24.04-nccl2.32.7-1-c143411
+        - name: cu133
+          image: ghcr.io/coreweave/nccl-tests:13.3.1-devel-ubuntu24.04-nccl2.32.7-1-c143411
+        - name: cu134
+          image: ghcr.io/coreweave/nccl-tests:13.4.3-devel-ubuntu24.04-nccl2.32.7-1-c143411
+        - name: cu135
+          image: ghcr.io/coreweave/nccl-tests:13.5.0-devel-ubuntu24.04-nccl2.32.7-1-c143411
       slurm_pmix_version: pmix2
       libjson_version: 5
+      libhdf5_version: 103-1
+      libhdf5_hl_version: '100'
+      libhdf5_cpp_version: 103-1
     - os: ubuntu22.04
-      controller_parent_image: ubuntu:jammy-20240911.1
+      controller_parent_image: ubuntu:jammy-20261114.1
       python_version: '3.10'
       cuda:
         - name: cu122
@@ -55,17 +79,26 @@ env:
         - name: cu124
           image: ghcr.io/coreweave/nccl-tests:12.4.1-devel-ubuntu22.04-nccl2.27.7-1-a33e52a
         - name: cu128
-          image: ghcr.io/coreweave/nccl-tests:12.8.2-devel-ubuntu22.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:12.8.2-devel-ubuntu22.04-nccl2.32.7-1-c143411
         - name: cu129
-          image: ghcr.io/coreweave/nccl-tests:12.9.2-devel-ubuntu22.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:12.9.2-devel-ubuntu22.04-nccl2.32.7-1-c143411
         - name: cu130
-          image: ghcr.io/coreweave/nccl-tests:13.0.3-devel-ubuntu22.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.0.3-devel-ubuntu22.04-nccl2.32.7-1-c143411
         - name: cu131
-          image: ghcr.io/coreweave/nccl-tests:13.1.2-devel-ubuntu22.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.1.2-devel-ubuntu22.04-nccl2.32.7-1-c143411
         - name: cu132
-          image: ghcr.io/coreweave/nccl-tests:13.2.2-devel-ubuntu22.04-nccl2.32.3-1-46ac0de
+          image: ghcr.io/coreweave/nccl-tests:13.2.2-devel-ubuntu22.04-nccl2.32.7-1-c143411
+        - name: cu133
+          image: ghcr.io/coreweave/nccl-tests:13.3.1-devel-ubuntu22.04-nccl2.32.7-1-c143411
+        - name: cu134
+          image: ghcr.io/coreweave/nccl-tests:13.4.3-devel-ubuntu22.04-nccl2.32.7-1-c143411
+        - name: cu135
+          image: ghcr.io/coreweave/nccl-tests:13.5.0-devel-ubuntu22.04-nccl2.32.7-1-c143411
       slurm_pmix_version: pmix2
       libjson_version: 5
+      libhdf5_version: 103-1
+      libhdf5_hl_version: '100'
+      libhdf5_cpp_version: 103-1
 
 jobs:
   parse-build-settings:
@@ -87,8 +120,8 @@ jobs:
           VERSION_TAG: ${{ inputs.version-tag }}
         run: |
           _build_settings_json=$(echo "${{ env.build-settings }}" | yq -o=json eval . -)
-          _controller_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] | {os, parent_image: .controller_parent_image, python_version: (.python_version | tostring), slurm_pmix_version, libjson_version}]')
-          _slurmd_cw_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] as $r | $r.cuda[] | {os: $r.os, cuda_name: .name, parent_image: .image, python_version: ($r.python_version | tostring), slurm_pmix_version: $r.slurm_pmix_version, libjson_version: $r.libjson_version}]')
+          _controller_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] | {os, parent_image: .controller_parent_image, python_version: (.python_version | tostring), slurm_pmix_version, libjson_version, libhdf5_version, libhdf5_hl_version, libhdf5_cpp_version}]')
+          _slurmd_cw_matrix=$(echo "${_build_settings_json}" | jq -c '[.[] as $r | $r.cuda[] | {os: $r.os, cuda_name: .name, parent_image: .image, python_version: ($r.python_version | tostring), slurm_pmix_version: $r.slurm_pmix_version, libjson_version: $r.libjson_version, libhdf5_version: $r.libhdf5_version, libhdf5_hl_version: $r.libhdf5_hl_version, libhdf5_cpp_version: $r.libhdf5_cpp_version}]')
 
           # Images are pushed as <CI_REGISTRY>/<image_prefix><name>:<tag_prefix>-<os>.
           # CI builds go under a registry path (e.g. dev/), releases to the registry root.
@@ -131,10 +164,16 @@ jobs:
   # `cache` package rather than next to the image: CI builds (under dev/) and release builds of
   # the same image then share one cache, and no cache tags appear on the published images. The
   # cache is also kept per Slurm release line (see cache_line in parse-build-settings).
+  #
+  # GHCR allows 2000 requests a minute. Builds that start together finish and push together, and
+  # with every matrix entry running at once the pushes go over that limit for several minutes.
+  # max-parallel caps how many entries of each job run at once (each entry is one build per
+  # architecture), and rate-limit-retries keeps a rate-limited push retrying for about ten minutes.
   build-controller-images:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
     permissions:
@@ -144,6 +183,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -154,6 +194,9 @@ jobs:
         --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
         --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
         --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=LIBHDF5_VERSION=${{ matrix.build-settings.libhdf5_version }}
+        --build-arg=LIBHDF5_HL_VERSION=${{ matrix.build-settings.libhdf5_hl_version }}
+        --build-arg=LIBHDF5_CPP_VERSION=${{ matrix.build-settings.libhdf5_cpp_version }}
         --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
         --sbom=true
 
@@ -161,6 +204,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.controller_matrix) }}
     permissions:
@@ -170,6 +214,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}controller-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:controller-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -180,6 +225,9 @@ jobs:
         --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
         --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
         --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=LIBHDF5_VERSION=${{ matrix.build-settings.libhdf5_version }}
+        --build-arg=LIBHDF5_HL_VERSION=${{ matrix.build-settings.libhdf5_hl_version }}
+        --build-arg=LIBHDF5_CPP_VERSION=${{ matrix.build-settings.libhdf5_cpp_version }}
         --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
         --sbom=true
 
@@ -187,6 +235,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
     permissions:
@@ -196,6 +245,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -206,6 +256,9 @@ jobs:
         --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
         --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
         --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=LIBHDF5_VERSION=${{ matrix.build-settings.libhdf5_version }}
+        --build-arg=LIBHDF5_HL_VERSION=${{ matrix.build-settings.libhdf5_hl_version }}
+        --build-arg=LIBHDF5_CPP_VERSION=${{ matrix.build-settings.libhdf5_cpp_version }}
         --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
         --sbom=true
 
@@ -213,6 +266,7 @@ jobs:
     needs: parse-build-settings
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         build-settings: ${{ fromJSON(needs.parse-build-settings.outputs.slurmd_cw_matrix) }}
     permissions:
@@ -222,6 +276,7 @@ jobs:
     with:
       name: ${{ needs.parse-build-settings.outputs.image_prefix }}slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras
       cache-ref: ghcr.io/${{ github.repository }}/cache:slurmd-cw-${{ matrix.build-settings.cuda_name }}-extras-${{ matrix.build-settings.os }}-${{ needs.parse-build-settings.outputs.cache_line }}
+      rate-limit-retries: 10
       # 16-core runners: the builds compile Slurm with make -j$(nproc).
       runners: '[{"arch":"amd64","runner":"cw-static-pub-x64-16c"},{"arch":"arm64","runner":"cw-static-pub-arm-16c"}]'
       context: ./images
@@ -232,6 +287,9 @@ jobs:
         --build-arg=PARENT_IMAGE=${{ matrix.build-settings.parent_image }}
         --build-arg=SLURM_PMIX_VERSION=${{ matrix.build-settings.slurm_pmix_version }}
         --build-arg=LIBJSON_VERSION=${{ matrix.build-settings.libjson_version }}
+        --build-arg=LIBHDF5_VERSION=${{ matrix.build-settings.libhdf5_version }}
+        --build-arg=LIBHDF5_HL_VERSION=${{ matrix.build-settings.libhdf5_hl_version }}
+        --build-arg=LIBHDF5_CPP_VERSION=${{ matrix.build-settings.libhdf5_cpp_version }}
         --build-arg=PYTHON_VERSION=${{ matrix.build-settings.python_version }}
         --sbom=true
 

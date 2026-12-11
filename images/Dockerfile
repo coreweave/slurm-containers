@@ -15,6 +15,10 @@ ARG S5CMD_VERSION=2.3.0-acb67716
 ARG LIBJSON_VERSION=5
 # pmix2 for Ubuntu 22.04
 ARG SLURM_PMIX_VERSION=pmix2
+# HDF5 runtime package suffixes, 103-1/100/103-1 for Ubuntu 22.04
+ARG LIBHDF5_VERSION=103-1
+ARG LIBHDF5_HL_VERSION=100
+ARG LIBHDF5_CPP_VERSION=103-1
 ARG LIBNSSCACHE_VERSION=0.21
 ARG NSSCACHE_VERSION=0.12.1
 # Package index and source location for nsscache
@@ -326,6 +330,9 @@ RUN groupadd --gid $MUNGE_USER munge && \
 
 # Install runtime dependencies and libnvidia-container for enroot dependencies (e.g. nvidia-container-cli)
 ARG LIBJSON_VERSION
+ARG LIBHDF5_VERSION
+ARG LIBHDF5_HL_VERSION
+ARG LIBHDF5_CPP_VERSION
 ARG CONTAINER_TOOLKIT_VERSION
 RUN apt-get -qq update && \
   apt-get -qq install -y --no-install-recommends \
@@ -353,9 +360,9 @@ RUN apt-get -qq update && \
   munge \
   environment-modules \
   # HDF5 runtime libraries
-  libhdf5-103-1 \
-  libhdf5-hl-100 \
-  libhdf5-cpp-103-1 \
+  libhdf5-${LIBHDF5_VERSION} \
+  libhdf5-hl-${LIBHDF5_HL_VERSION} \
+  libhdf5-cpp-${LIBHDF5_CPP_VERSION} \
   # Needed for init.sh script
   gettext-base \
   openssh-server \
