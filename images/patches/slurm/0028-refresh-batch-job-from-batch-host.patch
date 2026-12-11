@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/slurmctld/job_mgr.c b/src/slurmctld/job_mgr.c
+index edd896e384..b5b30062a9 100644
+--- a/src/slurmctld/job_mgr.c
++++ b/src/slurmctld/job_mgr.c
+@@ -15964,8 +15964,9 @@ extern void validate_jobs_on_node(slurm_msg_t *slurm_msg)
+ 			 IS_JOB_SUSPENDED(job_ptr)) {
+ 			if (bit_test(job_ptr->node_bitmap, node_ptr->index)) {
+ 				if ((job_ptr->batch_flag) &&
+-				    (node_ptr->index == bit_ffs(
+-					    job_ptr->node_bitmap))) {
++				    (job_ptr->batch_host) &&
++				    (node_ptr == find_node_record(
++					    job_ptr->batch_host))) {
+ 					/* NOTE: Used for purging defunct
+ 					 * batch jobs */
+ 					job_ptr->time_last_active = now;
