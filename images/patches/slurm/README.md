@@ -33,6 +33,7 @@ licenses.
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0026-rebuild-priority-array-on-qos-change.patch](#0026-rebuild-priority-array-on-qos-changepatch)
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
+  - [0029-remove-nested-cgroups.patch](#0029-remove-nested-cgroupspatch)
 
 ### 0001-max-server-threads
 
@@ -272,3 +273,20 @@ connection and federation use-after-free races.
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [compare]: https://github.com/SchedMD/slurm/compare/5e080f0b3c6418c996a841bab0e12d4ba2d56195...3b7999f77e5fc464ec6d0ad479d2229597527a40
+
+### 0029-remove-nested-cgroups.patch
+
+SUNK runs `slurmd` with a writable cgroupfs (containerd `cgroup_writable`). Jobs that run as root
+can then create their own cgroups below their task cgroup, for example a sandbox runtime that makes
+`.../task_0/sandboxes/<id>`. When the step ends, the cgroup/v2 plugin removes the task, step and job
+cgroups with a single `rmdir()` each. A cgroup with children cannot be removed that way, so the
+whole job tree stays behind for the life of the pod. The failures are only logged with
+`DebugFlags=Cgroup` or at `debug2`. On busy nodes this has produced tens of thousands of idle
+cgroups and very large cAdvisor responses.
+
+This patch removes every cgroup below the step's `user` cgroup, deepest first, before the task
+cgroups are removed. A cgroup that still holds processes cannot be removed by the kernel, so it is
+left in place and logged as an error.
+
+The upstream cgroup/v2 teardown is unchanged through Slurm 26.11 and master. We intend to report
+this to SchedMD; remove this patch once an upstream fix ships.
