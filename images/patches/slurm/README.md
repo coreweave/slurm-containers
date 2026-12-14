@@ -30,6 +30,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
+  - [0029-remove-nested-cgroups.patch](#0029-remove-nested-cgroupspatch)
 
 ### 0001-max-server-threads
 
@@ -244,3 +245,20 @@ This is the upstream form of the fix and applies cleanly to 25.11.8. Remove this
 upgrading to Slurm 26.05.
 
 [49749a8b1b]: https://github.com/SchedMD/slurm/commit/49749a8b1b93bc85bdab28d3a4c7f1ecacb826eb
+
+### 0029-remove-nested-cgroups.patch
+
+SUNK runs `slurmd` with a writable cgroupfs (containerd `cgroup_writable`). Jobs that run as root
+can then create their own cgroups below their task cgroup, for example a sandbox runtime that makes
+`.../task_0/sandboxes/<id>`. When the step ends, the cgroup/v2 plugin removes the task, step and job
+cgroups with a single `rmdir()` each. A cgroup with children cannot be removed that way, so the
+whole job tree stays behind for the life of the pod. The failures are only logged with
+`DebugFlags=Cgroup` or at `debug2`. On busy nodes this has produced tens of thousands of idle
+cgroups and very large cAdvisor responses.
+
+This patch removes every cgroup below the step's `user` cgroup, deepest first, before the task
+cgroups are removed. A cgroup that still holds processes cannot be removed by the kernel, so it is
+left in place and logged as an error.
+
+The upstream cgroup/v2 teardown is unchanged through Slurm 26.11 and master. We intend to report
+this to SchedMD; remove this patch once an upstream fix ships.

@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2002-2025 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/plugins/cgroup/v2/cgroup_v2.c b/src/plugins/cgroup/v2/cgroup_v2.c
+index e511cdc969..1b6c6cad39 100644
+--- a/src/plugins/cgroup/v2/cgroup_v2.c
++++ b/src/plugins/cgroup/v2/cgroup_v2.c
+@@ -35,6 +35,7 @@
+
+ #define _GNU_SOURCE
+
++#include <dirent.h>
+ #include <fcntl.h>
+ #include <mntent.h>
+ #include <stdio.h>
+@@ -676,6 +677,36 @@ static int _rmdir_task(void *x, void *arg)
+ 	return SLURM_SUCCESS;
+ }
+
++/*
++ * Remove every cgroup below path, deepest first. Jobs can create their own
++ * cgroups under a task cgroup when cgroupfs is writable inside the container,
++ * and a plain rmdir() of a cgroup with children fails. A cgroup that still
++ * holds processes cannot be removed, so it is logged and left in place.
++ */
++static void _rmdir_children(const char *path)
++{
++	DIR *dp;
++	struct dirent *ent;
++
++	if (!path || !(dp = opendir(path)))
++		return;
++
++	while ((ent = readdir(dp))) {
++		char *child = NULL;
++
++		if ((ent->d_type != DT_DIR) || !xstrcmp(ent->d_name, ".") ||
++		    !xstrcmp(ent->d_name, ".."))
++			continue;
++
++		xstrfmtcat(child, "%s/%s", path, ent->d_name);
++		_rmdir_children(child);
++		if ((rmdir(child) < 0) && (errno != ENOENT))
++			error("Unable to remove cgroup %s: %m", child);
++		xfree(child);
++	}
++	closedir(dp);
++}
++
+ static int _find_task_cg_info(void *x, void *key)
+ {
+ 	task_cg_info_t *task_cg = (task_cg_info_t *)x;
+@@ -2196,6 +2227,7 @@ extern int cgroup_p_step_destroy(cgroup_ctl_type_t ctl)
+ 	_wait_cgroup_empty(&int_cg[CG_LEVEL_STEP_SLURM], 1000);
+
+ 	/* Remove any possible task directories first */
++	_rmdir_children(int_cg[CG_LEVEL_STEP_USER].path);
+ 	_all_tasks_destroy();
+
+ 	/* Rmdir this job's stepd cgroup */
