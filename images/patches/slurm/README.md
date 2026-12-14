@@ -26,6 +26,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
+  - [0029-remove-nested-cgroups.patch](#0029-remove-nested-cgroupspatch)
 
 ### 0001-max-server-threads
 
@@ -193,3 +194,20 @@ differ, and whether the job is purged then depends on the order in which the two
 This patch makes the seen check use the same test as the purge check: the registering node is the
 job's `batch_host`, looked up by name. The two checks can then no longer disagree, whatever order
 the node table is in. It can be removed together with `0003-revert-no-dynamic-sort`.
+
+### 0029-remove-nested-cgroups.patch
+
+SUNK runs `slurmd` with a writable cgroupfs (containerd `cgroup_writable`). Jobs that run as root
+can then create their own cgroups below their task cgroup, for example a sandbox runtime that makes
+`.../task_0/sandboxes/<id>`. When the step ends, the cgroup/v2 plugin removes the task, step and job
+cgroups with a single `rmdir()` each. A cgroup with children cannot be removed that way, so the
+whole job tree stays behind for the life of the pod. The failures are only logged with
+`DebugFlags=Cgroup` or at `debug2`. On busy nodes this has produced tens of thousands of idle
+cgroups and very large cAdvisor responses.
+
+This patch removes every cgroup below the step's `user` cgroup, deepest first, before the task
+cgroups are removed. A cgroup that still holds processes cannot be removed by the kernel, so it is
+left in place and logged as an error.
+
+The upstream cgroup/v2 teardown is unchanged through Slurm 26.11 and master. We intend to report
+this to SchedMD; remove this patch once an upstream fix ships.
