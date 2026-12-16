@@ -8,7 +8,7 @@ index 15d6de594d..298f8195aa 100644
 @@ -1783,14 +1783,6 @@ fail2:
  			      __func__);
  	}
- 
+
 -	/*
 -	 * Notify srun of completion AFTER frequency reset to avoid race
 -	 * condition starting another job on these CPUs.
@@ -22,7 +22,7 @@ index 15d6de594d..298f8195aa 100644
  		error("spank_fini failed");
 @@ -1806,15 +1798,7 @@ fail2:
  		pam_finish();
- 
+
  fail1:
 -	/* If interactive job startup was abnormal,
 -	 * be sure to notify client.
@@ -33,13 +33,13 @@ index 15d6de594d..298f8195aa 100644
 -		      __func__, slurm_strerror(rc));
 -		_send_launch_resp(rc);
 -	}
- 
+
  	if (!step->batch && (step_complete.rank > -1)) {
  		if (step->aborted)
 @@ -1833,6 +1817,28 @@ fail1:
  		stepd_send_step_complete_msgs();
  	}
- 
+
 +	/*
 +	 * Notify srun of completion AFTER frequency reset to avoid race
 +	 * condition starting another job on these CPUs. Doing this after
@@ -64,4 +64,4 @@ index 15d6de594d..298f8195aa 100644
 +
  	return(rc);
  }
- 
+
