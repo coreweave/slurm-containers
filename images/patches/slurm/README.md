@@ -33,6 +33,7 @@ licenses.
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0026-rebuild-priority-array-on-qos-change.patch](#0026-rebuild-priority-array-on-qos-changepatch)
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
+  - [0040-notify-srun-after-step-complete.patch](#0040-notify-srun-after-step-completepatch)
 
 ### 0001-max-server-threads
 
@@ -272,3 +273,34 @@ connection and federation use-after-free races.
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [compare]: https://github.com/SchedMD/slurm/compare/5e080f0b3c6418c996a841bab0e12d4ba2d56195...3b7999f77e5fc464ec6d0ad479d2229597527a40
+
+### 0040-notify-srun-after-step-complete.patch
+
+Backport of SchedMD commit [bd66d4d054] (Ticket 24708), which is in every 26.05 release (first
+tagged in `slurm-26-05-0-0rc1`) but was not backported to 25.11 or 25.05.
+
+When a step ends, `slurmstepd` tells `srun` that the tasks exited and tells `slurmctld` that the
+step completed (`REQUEST_STEP_COMPLETE`). In 25.05 it notifies `srun` first. `srun` then sends
+`REQUEST_COMPLETE_JOB_ALLOCATION` to `slurmctld`, which is the only message that ends an
+interactive `srun` job and its `extern` step. `srun` sends it once, ignores the result, and exits 0.
+
+If `slurmctld` is unreachable at that moment (for example while the controller pod is replaced
+during an upgrade), that message is lost. `slurmstepd` keeps retrying its own step completion until
+`slurmctld` is back, so the step is recorded as `COMPLETED`, but nothing ends the job: the job and
+its `extern` step stay `RUNNING` with no client attached. With `InactiveLimit=0`, `slurmctld` never
+reaps it, and the node cannot drain, which blocks the NodeSet rolling update.
+
+This patch moves the `srun` notification to after `stepd_send_step_complete_msgs()`, as upstream
+does in 26.05. `slurmstepd` now waits until `slurmctld` has acknowledged the step completion before
+it notifies `srun`, so `srun` only releases the allocation when `slurmctld` is reachable. During a
+`slurmctld` outage `srun` returns late instead of leaving the job behind. Upstream made the change
+to fix a race between sequential `srun` calls in one allocation, which this patch also fixes.
+
+The change is in `slurmstepd`, so it takes effect on compute nodes that run the patched image. It
+does not cover an `srun` that is killed before it can release the allocation.
+
+The upstream commit does not cherry-pick onto 25.05.9 as is: in 25.05 `stepd_send_pending_exit_msgs()`,
+`set_job_state()` and `_send_launch_resp()` still take the `step` argument. This patch makes the
+same move and keeps those arguments. Remove this patch when upgrading to Slurm 26.05.
+
+[bd66d4d054]: https://github.com/SchedMD/slurm/commit/bd66d4d05493a7d0ba80c3ce3bb10120c2ae363b
