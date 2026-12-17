@@ -33,6 +33,7 @@ licenses.
   - [0025-keep-multi-qos-on-reload.patch](#0025-keep-multi-qos-on-reloadpatch)
   - [0026-rebuild-priority-array-on-qos-change.patch](#0026-rebuild-priority-array-on-qos-changepatch)
   - [0027-backport-25087-acct-storage-shutdown-race.patch](#0027-backport-25087-acct-storage-shutdown-racepatch)
+  - [0028-backport-25087-agent-send-lock-contention.patch](#0028-backport-25087-agent-send-lock-contentionpatch)
 
 ### 0001-max-server-threads
 
@@ -260,7 +261,8 @@ upgrading to Slurm 26.05.6 or later.
 
 ### 0027-backport-25087-acct-storage-shutdown-race.patch
 
-Backport of the full SchedMD fix for Ticket 25087 ([compare]), released in 25.11.7.
+Backport of the SchedMD fix for Ticket 25087 ([compare]), released in 25.11.7. The final commit of
+the series is backported separately in `0028-backport-25087-agent-send-lock-contention.patch`.
 
 Since 25.05.8, [d6412acdbf2] (Ticket 25869) closes the accounting storage connection in
 `_slurmctld_background()` before RPC threads are quiesced. On 25.05 this also unloads the
@@ -272,3 +274,20 @@ connection and federation use-after-free races.
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [compare]: https://github.com/SchedMD/slurm/compare/5e080f0b3c6418c996a841bab0e12d4ba2d56195...3b7999f77e5fc464ec6d0ad479d2229597527a40
+
+### 0028-backport-25087-agent-send-lock-contention.patch
+
+Backport of SchedMD commit [8ebcfcc4c3], completing the Ticket 25087 backport in
+`0027-backport-25087-acct-storage-shutdown-race.patch`. Released upstream in 25.11.7.
+
+With 0027 applied, `slurmdbd_agent_send()` takes `slurmdbd_lock` to pack every message, which adds
+lock contention on the `slurmctld` accounting hot path (job and step start/complete). When
+`AccountingStoreFlags` includes `job_script` or `job_env`, it also deadlocks: the slurmdbd agent
+thread holds `slurmdbd_lock` while it processes replies, takes the job write lock, and sends the job
+script/environment through `slurmdbd_agent_send()`, which tries to take `slurmdbd_lock` again. The
+agent thread then blocks forever while holding the job write lock, hanging `slurmctld`. The fix packs
+the message with `pack_slurmdbd_msg()` at `SLURM_PROTOCOL_VERSION` without taking the lock.
+
+Remove this patch when upgrading to Slurm 25.11.7 or later.
+
+[8ebcfcc4c3]: https://github.com/SchedMD/slurm/commit/8ebcfcc4c3aa37e0555dbf6086227ddd2007c56a
