@@ -50,5 +50,5 @@ repos:
         additional_dependencies:
           # hook does not install shellcheck by default and if not present skips these checks
           # using go-shellcheck as it is easier to install and is a wrapper around shellcheck
-          - "github.com/wasilibs/go-shellcheck/cmd/shellcheck@latest"
+          - "github.com/wasilibs/go-shellcheck/cmd/shellcheck@v0.11.1"
         language_version: 1.23.4
