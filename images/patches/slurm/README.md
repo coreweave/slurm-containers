@@ -26,6 +26,7 @@ licenses.
   - [0023-fail-bad-constraints.patch](#0023-fail-bad-constraintspatch)
   - [0024-fix-mem-spec-limit.patch](#0024-fix-mem-spec-limitpatch)
   - [0028-refresh-batch-job-from-batch-host.patch](#0028-refresh-batch-job-from-batch-hostpatch)
+  - [0030-remove-delivered-dbd-messages.patch](#0030-remove-delivered-dbd-messagespatch)
 
 ### 0001-max-server-threads
 
@@ -193,3 +194,16 @@ differ, and whether the job is purged then depends on the order in which the two
 This patch makes the seen check use the same test as the purge check: the registering node is the
 job's `batch_host`, looked up by name. The two checks can then no longer disagree, whatever order
 the node table is in. It can be removed together with `0003-revert-no-dynamic-sort`.
+
+### 0030-remove-delivered-dbd-messages.patch
+
+`slurmctld` saves the accounting records it could not send to `dbd.messages` when it stops or
+reconfigures, and loads them on the next start. Upstream does not remove the file once `slurmdbd`
+has the records. If `slurmctld` then crashes or is killed, the next start sends them again over
+newer data. Finished jobs lose their start time and can disappear from `sacct`, finished steps show
+as running, and the last task of a job array turns back into the record for the whole array.
+
+This patch removes `dbd.messages` once `slurmdbd` has acknowledged every record loaded from it. If
+`slurmctld` dies before that, the file is still there and all of its records are sent again.
+
+It can be removed if upstream removes the file after delivery. As of Slurm 26.11.0 it does not.

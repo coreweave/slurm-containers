@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/plugins/accounting_storage/slurmdbd/slurmdbd_agent.c b/src/plugins/accounting_storage/slurmdbd/slurmdbd_agent.c
+index 5160a32ad3..3f91429403 100644
+--- a/src/plugins/accounting_storage/slurmdbd/slurmdbd_agent.c
++++ b/src/plugins/accounting_storage/slurmdbd/slurmdbd_agent.c
+@@ -67,6 +67,7 @@ static pthread_mutex_t agent_lock = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t  agent_cond = PTHREAD_COND_INITIALIZER;
+ static pthread_cond_t shutdown_cond = PTHREAD_COND_INITIALIZER;
+ static list_t *agent_list = NULL;
++static int state_file_cnt = 0; /* acks left until dbd.messages is stale */
+ static pthread_t agent_tid      = 0;
+
+ static bool      halt_agent          = 0;
+@@ -236,6 +237,32 @@ static int _get_return_code(rc_msg_t *rc_msg)
+ 	return rc;
+ }
+
++/*
++ * Remove the oldest record from agent_list once slurmdbd has processed it.
++ *
++ * agent_list is FIFO, so once every record loaded from dbd.messages is acked,
++ * remove the file. Otherwise a slurmctld that dies before its next graceful
++ * shutdown would load it again and overwrite newer accounting data.
++ */
++static buf_t *_dequeue_acked(void)
++{
++	buf_t *buffer = list_dequeue(agent_list);
++
++	if (buffer && state_file_cnt && !--state_file_cnt) {
++		char *dbd_fname = xstrdup_printf(
++			"%s/dbd.messages", slurm_conf.state_save_location);
++
++		if (unlink(dbd_fname) && (errno != ENOENT))
++			error("Removing state save file %s: %m", dbd_fname);
++		else
++			verbose("delivered all RPCs recovered from %s",
++				dbd_fname);
++		xfree(dbd_fname);
++	}
++
++	return buffer;
++}
++
+ static int _get_return_codes(void *x, void *arg)
+ {
+ 	buf_t *out_buf = x;
+@@ -247,7 +274,7 @@ static int _get_return_codes(void *x, void *arg)
+ 	    SLURM_SUCCESS)
+ 		return -1;
+
+-	if ((b = list_dequeue(agent_list))) {
++	if ((b = _dequeue_acked())) {
+ 		FREE_NULL_BUFFER(b);
+ 	} else {
+ 		error("DBD_GOT_MULT_MSG unpack message error");
+@@ -468,6 +495,8 @@ static void _load_dbd_state(void)
+
+ 	end_it:
+ 		verbose("recovered %d pending RPCs", recovered);
++		if (recovered)
++			state_file_cnt = list_count(agent_list);
+ 		(void) close(fd);
+ 	}
+ 	xfree(dbd_fname);
+@@ -521,6 +550,7 @@ static void _save_dbd_state(void)
+
+ 	xstrfmtcat(dbd_fname, "%s/dbd.messages", slurm_conf.state_save_location);
+ 	(void) unlink(dbd_fname);	/* clear save state */
++	state_file_cnt = 0;
+ 	fd = open(dbd_fname, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+ 	if (fd < 0) {
+ 		error("Creating state save file %s", dbd_fname);
+@@ -860,7 +890,7 @@ static void *_agent(void *x)
+ 					FREE_NULL_LIST(list_msg.my_list);
+ 				list_msg.my_list = NULL;
+ 			} else
+-				buffer = list_dequeue(agent_list);
++				buffer = _dequeue_acked();
+
+ 			FREE_NULL_BUFFER(buffer);
+ 			fail_time = 0;
