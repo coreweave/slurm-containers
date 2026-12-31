@@ -291,3 +291,18 @@ the message with `pack_slurmdbd_msg()` at `SLURM_PROTOCOL_VERSION` without takin
 Remove this patch when upgrading to Slurm 25.11.7 or later.
 
 [8ebcfcc4c3]: https://github.com/SchedMD/slurm/commit/8ebcfcc4c3aa37e0555dbf6086227ddd2007c56a
+
+### 0029-backport-24424-atomic-state-save.patch
+
+Adapted from SchedMD commit [2b4b69e384] (Ticket 24424). A crash during a state save could leave
+`resv_state` missing and prevent `slurmctld` from restarting.
+
+Upstream moves the live file to `.old` before renaming `.new` into place. A crash between those
+renames still leaves the live path missing. This backport keeps the existing hard link for the
+backup and atomically replaces the live file with a single `rename()`. If replacement fails,
+the previous state remains available and the save returns an error.
+
+Remove this patch when upgrading to Slurm 26.05+. Check whether the target release still uses
+two renames and needs the same protection.
+
+[2b4b69e384]: https://github.com/SchedMD/slurm/commit/2b4b69e384653b4803fec8524c459134950600b7

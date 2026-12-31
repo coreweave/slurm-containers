@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2002-2026 Lawrence Livermore National Laboratory & other contributors to SLURM <https://github.com/SchedMD/slurm/commits/master/DISCLAIMER>
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-PackageName: slurm-containers
+diff --git a/src/common/state_save.c b/src/common/state_save.c
+--- a/src/common/state_save.c
++++ b/src/common/state_save.c
+@@ -116,10 +116,13 @@ extern int save_buf_to_state(const char *target_file, buf_t *buf,
+ 		debug2("unable to create link for %s -> %s: %m",
+ 		       reg_file, old_file);
+
+-	(void) unlink(reg_file);
+-	if (link(new_file, reg_file))
+-		debug2("unable to create link for %s -> %s: %m",
++	/* Keep the current state visible until the replacement is ready. */
++	if (rename(new_file, reg_file)) {
++		debug2("unable to rename %s -> %s: %m",
+ 		       new_file, reg_file);
++		rc = SLURM_ERROR;
++		goto fail;
++	}
+
+ 	if (high_buffer_size)
+ 		*high_buffer_size = MAX(get_buf_offset(buf), *high_buffer_size);
